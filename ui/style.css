@@ -314,3 +314,44 @@ button{transition:background .12s,color .12s,border-color .12s}
 .setupCard a{color:var(--accent2)}
 #animStage{position:relative}
 #animText{color:var(--accent2)}
+
+/* ===== v0.3.1：向导主题一致性 + 自绘对话框 =====
+   旧版向导用了 #setupCard 等 ID 选择器写死奶油白底，优先级高于
+   v0.3.0 的 .setupCard 主题变量规则，导致暗色下白字白底。
+   这里用同等/更高优先级统一改回主题变量，亮暗都走同一套。 */
+html[data-theme="dark"]{color-scheme:dark}
+html[data-theme="light"]{color-scheme:light}
+#firstRun{background:var(--bg);color:var(--text)}
+#setupCard,#everythingCard{background:var(--side);border:1px solid var(--border);color:var(--text);box-shadow:var(--shadow)}
+#setupCard h1,#everythingCard h1{color:var(--bright)}
+#setupCard h2,#everythingCard h2{color:var(--bright)}
+#setupCard p,#everythingCard p{color:var(--dim)}
+#setupCard .slogan,#everythingCard .slogan{color:var(--accent2)}
+#setupCard .hint,#everythingCard .hint{color:var(--dim)}
+#setupPath{background:var(--input);border:1px solid var(--border);color:var(--bright)}
+#setupPath::placeholder{color:var(--dim)}
+#setupPath:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);outline:none}
+#setupCard .primary.big:disabled,#everythingCard .primary.big:disabled{background:var(--border);color:var(--dim)}
+.setupCard label.check{color:var(--text)}
+.setupCard input[type="checkbox"]{accent-color:var(--accent)}
+#animText{color:var(--accent2)}
+/* 其他可能的白底残留：表单控件统一主题底色 */
+input,select,textarea{background:var(--input);color:var(--bright)}
+select option{background:var(--side);color:var(--text)}
+#pdfFrame{background:var(--bg)}
+
+/* 自绘模态对话框：VS Code / JetBrains 式居中卡片 */
+#appDialog{position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;background:rgba(10,14,16,.52);backdrop-filter:blur(3px);font-family:var(--font)}
+#dialogCard{width:min(440px,92vw);background:var(--side);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:24px 26px 20px;animation:cardIn .18s ease;color:var(--text)}
+#dialogTitle{font-size:17px;font-weight:700;color:var(--bright);line-height:1.45}
+#dialogMessage{margin-top:10px;font-size:14px;line-height:1.75;color:var(--dim);word-break:break-word}
+#dialogLabel{display:block;margin-top:18px;font-size:12.5px;color:var(--dim)}
+#dialogInput{width:100%;margin-top:7px;background:var(--input);border:1px solid var(--border);border-radius:9px;color:var(--bright);padding:11px 13px;font-family:var(--font);font-size:15px;outline:none;transition:border-color .12s,box-shadow .12s}
+#dialogInput::placeholder{color:var(--dim)}
+#dialogInput:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+#dialogActions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}
+#dialogActions button{min-width:88px;border-radius:9px;padding:9px 20px;font-size:14px;font-family:var(--font)}
+#dialogCancel{background:transparent;border:1px solid var(--border);color:var(--text)}
+#dialogCancel:hover{background:var(--hover);color:var(--bright)}
+#dialogOk{background:var(--accent);border:1px solid var(--accent);color:#fff;font-weight:600}
+#dialogOk:hover{background:var(--accent2);border-color:var(--accent2)}
