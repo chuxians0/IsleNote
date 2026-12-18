@@ -1,0 +1,890 @@
+"use strict";
+const T = window.__TAURI__;
+const invoke = T ? T.core.invoke : async () => { throw new Error("请在 IsleNote EXE 中运行"); };
+const convertFileSrc = T ? T.core.convertFileSrc : (p) => p;
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+
+const settings = Object.assign({
+  vault: "", assets: "assets", naming: "date", theme: "dark",
+  fontSize: 14, colorIcons: true, minimap: true
+}, JSON.parse(localStorage.getItem("islenote-settings") || "{}"));
+function saveSettings() { localStorage.setItem("islenote-settings", JSON.stringify(settings)); syncSettingsUI(); }
+
+let tree = [];           // vault entries
+let flatFiles = [];      // all files flat
+let tabs = [];           // {path, rel, name, content, dirty, mode}
+let activeTab = -1;
+let selectedDir = "";    // rel dir for new note/folder ("" = root)
+let splitOn = false;
+let paletteMode = "command";
+let paletteItems = [], paletteSel = 0;
+
+const FOLDER_COLORS = {
+  "数通实验": "#0f766e", "系统运维": "#f59e0b", "排障记录": "#ef4444",
+  "命令卡片": "#a78bfa", "软考错题": "#fb923c", "assets": "#6e6e6e"
+};
+const PALETTE12 = ["#0f766e","#14b8a6","#38bdf8","#2563eb","#a78bfa","#ec4899","#ef4444","#fb923c","#f59e0b","#84cc16","#16a34a","#6e6e6e"];
+const folderColorOverride = JSON.parse(localStorage.getItem("islenote-folder-colors") || "{}");
+const BADGES = [
+  [/\.md$|\.markdown$/i, "MD", "#0f766e"], [/\.pdf$/i, "PDF", "#dc2626"],
+  [/\.(png|jpe?g|gif|webp|bmp|svg)$/i, "IMG", "#16a34a"], [/\.docx?$/i, "DOC", "#2563eb"],
+  [/\.xlsx?$/i, "XLS", "#059669"], [/\.txt$/i, "TXT", "#6e6e6e"],
+  [/\.(zip|rar|7z)$/i, "ZIP", "#b45309"], [/\.(py|js|ts|sh|ps1|bat)$/i, "PY", "#ca8a04"],
+  [/\.pptx?$/i, "PPT", "#ea580c"]
+];
+function badgeFor(name) {
+  for (const [re, label, color] of BADGES) if (re.test(name)) return { label, color };
+  return { label: "FILE", color: "#6e6e6e" };
+}
+function folderColor(rel, depth) {
+  if (!settings.colorIcons) return "#8a958c";
+  const top = rel.split("/")[0];
+  let base = folderColorOverride[rel] || FOLDER_COLORS[top];
+  if (!base) {
+    let h = 0; for (const c of top) h = (h * 31 + c.charCodeAt(0)) % 360;
+    base = `hsl(${h},55%,45%)`;
+  }
+  if (depth > 0 && base.startsWith("#")) {
+    const n = parseInt(base.slice(1), 16);
+    const f = Math.min(0.22 * depth, 0.55);
+    const r = Math.round(((n >> 16) & 255) + (255 - ((n >> 16) & 255)) * f);
+    const g = Math.round(((n >> 8) & 255) + (255 - ((n >> 8) & 255)) * f);
+    const b = Math.round((n & 255) + (255 - (n & 255)) * f);
+    return `rgb(${r},${g},${b})`;
+  }
+  return base;
+}
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const joinPath = (a, b) => a.replace(/[\\/]+$/, "") + "\\" + b.replace(/\//g, "\\");
+const dirOf = (rel) => rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+function relFromTo(fromDirRel, targetRel) {
+  const from = fromDirRel ? fromDirRel.split("/") : [];
+  const to = targetRel.split("/");
+  let i = 0;
+  while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
+  return "../".repeat(from.length - i) + to.slice(i).join("/");
+}
+function log(msg) {
+  const el = $("#panelLog");
+  el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+let toastTimer = null;
+function toast(msg) {
+  const el = $("#toast"); el.textContent = msg; el.classList.remove("hidden");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add("hidden"), 3600);
+  log(msg);
+}
+
+/* ---------- theme ---------- */
+function applyTheme() {
+  let t = settings.theme;
+  if (t === "system") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+  $("#stTheme").textContent = t === "dark" ? "暗色主题" : "亮色主题";
+  $("#editor").style.fontSize = settings.fontSize + "px";
+  $("#lineNums").style.fontSize = (settings.fontSize - 1) + "px";
+  $("#minimap").classList.toggle("hidden", !settings.minimap);
+}
+function toggleTheme() {
+  settings.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  saveSettings(); applyTheme(); toast("已切换为" + (settings.theme === "dark" ? "暗色" : "亮色") + "主题");
+}
+
+/* ---------- vault / tree ---------- */
+async function pickVault() {
+  try {
+    const picked = await T.dialog.open({ directory: true, multiple: false, title: "选择知识库文件夹" });
+    if (!picked) return;
+    settings.vault = picked; saveSettings();
+    await loadTree();
+    toast("知识库已打开：" + picked);
+    if (!flatFiles.some(f => /\.md$/i.test(f.name))) {
+      await seedVault();
+    }
+  } catch (e) { toast("选择文件夹失败：" + e); }
+}
+async function seedVault() {
+  const samples = [
+    ["数通实验/OSPF/OSPF基础配置.md", "# OSPF 基础配置\n\n## 实验拓扑\n\nR1、R2、R3 三台路由器在 area 0 里建邻居。拓扑图粘贴截图即可插入，图片存 assets 文件夹、正文写相对路径。\n\n## 配置命令\n\n```\n[R1] ospf 1 router-id 1.1.1.1\n[R1-ospf-1] area 0\n[R1-ospf-1-area-0.0.0.0] network 10.0.12.0 0.0.0.255\n```\n\n## 验证结果\n\n邻居状态 Full，互 ping 通。\n\n关联：[[BFD]] [[VRRP+BFD 联动]]\n\n#OSPF #路由 #软考下午题\n"],
+    ["系统运维/Linux服务排障.md", "# Linux 服务排障\n\n## 常用命令\n\n```\nsystemctl status nginx\njournalctl -u nginx -n 50\nss -tlnp | grep 80\n```\n\n#Linux #排障\n"],
+    ["排障记录/eNSP报错40排查.md", "# eNSP 报错 40 排查\n\n## 现象\n\nWindows 11 更新后 AR 启动报错 40。\n\n## 解决\n\n关 VBS 重启，Host-Only 网卡绑定名改 #2。\n\n#eNSP #Windows\n"],
+    ["命令卡片/VLAN与Trunk.md", "# VLAN 与 Trunk\n\n```\n[SW1] vlan batch 10 20\n[SW1-GigabitEthernet0/0/1] port link-type trunk\n[SW1-GigabitEthernet0/0/1] port trunk allow-pass vlan 10 20\n```\n\n#交换 #命令\n"],
+    ["软考错题/子网划分速算.md", "# 子网划分速算\n\n借位、可用主机数、广播地址一次算清。\n\n#软考 #计算\n"]
+  ];
+  for (const [rel, content] of samples) {
+    await invoke("write_text", { path: joinPath(settings.vault, rel), content });
+  }
+  await invoke("create_dir", { path: joinPath(settings.vault, settings.assets) });
+  await loadTree();
+  toast("已生成示例笔记与分类文件夹，可以开始记录了");
+}
+async function loadTree() {
+  if (!settings.vault) return;
+  tree = await invoke("list_tree", { root: settings.vault });
+  flatFiles = [];
+  (function flat(list) { for (const e of list) { if (e.is_dir) flat(e.children); else flatFiles.push(e); } })(tree);
+  $("#vaultPath").textContent = settings.vault;
+  $("#titleCenter").textContent = "知屿 IsleNote — " + settings.vault;
+  $("#welcome").classList.add("hidden");
+  renderTree(); renderGraph(); updateStatus();
+}
+const expanded = new Set(JSON.parse(localStorage.getItem("islenote-expanded") || "[]"));
+function renderTree() {
+  const box = $("#tree"); box.innerHTML = "";
+  const render = (list, depth) => {
+    for (const e of list) {
+      const row = document.createElement("div");
+      row.className = "trow" + (tabs[activeTab] && tabs[activeTab].rel === e.rel ? " sel" : "");
+      row.style.paddingLeft = (10 + depth * 16) + "px";
+      if (e.is_dir) {
+        const open = expanded.has(e.rel);
+        row.innerHTML = `<span class="chev">${open ? "▾" : "▸"}</span>` +
+          `<svg class="folderIcon" viewBox="0 0 24 24" fill="${folderColor(e.rel, depth)}"><path d="M3 5a2 2 0 012-2h4l2 2h8a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>` +
+          `<span>${esc(e.name)}</span>`;
+        row.onclick = () => {
+          selectedDir = e.rel;
+          open ? expanded.delete(e.rel) : expanded.add(e.rel);
+          localStorage.setItem("islenote-expanded", JSON.stringify([...expanded]));
+          renderTree();
+        };
+        row.oncontextmenu = (ev) => { ev.preventDefault(); folderMenu(ev, e); };
+        box.appendChild(row);
+        if (open) render(e.children, depth + 1);
+      } else {
+        const b = badgeFor(e.name);
+        row.innerHTML = `<span class="chev"></span><span class="badge" style="background:${settings.colorIcons ? b.color : "#6e6e6e"}">${b.label}</span><span>${esc(e.name)}</span>`;
+        row.onclick = () => openFile(e);
+        row.oncontextmenu = (ev) => { ev.preventDefault(); fileMenu(ev, e); };
+        box.appendChild(row);
+      }
+    }
+  };
+  render(tree, 0);
+}
+function showMenu(ev, items) {
+  const m = $("#ctxMenu"); m.innerHTML = "";
+  for (const [label, fn] of items) {
+    const d = document.createElement("div"); d.textContent = label;
+    d.onclick = () => { m.classList.add("hidden"); fn(); };
+    m.appendChild(d);
+  }
+  m.style.left = ev.clientX + "px"; m.style.top = ev.clientY + "px";
+  m.classList.remove("hidden");
+}
+document.addEventListener("click", (e) => { if (!e.target.closest("#ctxMenu")) $("#ctxMenu").classList.add("hidden"); });
+function folderMenu(ev, e) {
+  showMenu(ev, [
+    ["在此新建笔记", () => { selectedDir = e.rel; newNote(); }],
+    ["新建子文件夹", () => { selectedDir = e.rel; newFolder(); }],
+    ["重命名", () => renameEntry(e)],
+    ["换颜色", () => {
+      const c = PALETTE12[Math.floor(Math.random() * PALETTE12.length)];
+      folderColorOverride[e.rel] = c;
+      localStorage.setItem("islenote-folder-colors", JSON.stringify(folderColorOverride));
+      renderTree(); toast("文件夹颜色已更换（再点一次再换）");
+    }],
+    ["删除文件夹", async () => {
+      if (!confirm(`删除文件夹「${e.name}」及其全部内容？此操作不可恢复。`)) return;
+      await invoke("delete_path", { path: e.path }); await loadTree(); toast("已删除 " + e.rel);
+    }]
+  ]);
+}
+function fileMenu(ev, e) {
+  showMenu(ev, [
+    ["打开", () => openFile(e)],
+    ["重命名", () => renameEntry(e)],
+    ["在资源管理器中显示", async () => { try { await T.opener.revealItemInDir(e.path); } catch (err) { toast("" + err); } }],
+    ["删除", async () => {
+      if (!confirm(`删除「${e.name}」？此操作不可恢复。`)) return;
+      await invoke("delete_path", { path: e.path });
+      tabs = tabs.filter(t => t.rel !== e.rel); activeTab = Math.min(activeTab, tabs.length - 1);
+      await loadTree(); renderTabs(); showActive();
+    }]
+  ]);
+}
+async function renameEntry(e) {
+  const name = prompt("新名称", e.name);
+  if (!name || name === e.name) return;
+  const toRel = (dirOf(e.rel) ? dirOf(e.rel) + "/" : "") + name;
+  try {
+    await invoke("rename_path", { from: e.path, to: joinPath(settings.vault, toRel) });
+    const t = tabs.find(t => t.rel === e.rel);
+    if (t) { t.rel = toRel; t.path = joinPath(settings.vault, toRel); t.name = name; }
+    await loadTree(); renderTabs(); showActive();
+  } catch (err) { toast("重命名失败：" + err); }
+}
+async function newNote(template) {
+  if (!settings.vault) return pickVault();
+  const name = prompt("笔记名称（不用写 .md）", "未命名笔记");
+  if (!name) return;
+  const rel = (selectedDir ? selectedDir + "/" : "") + name.replace(/\.md$/i, "") + ".md";
+  const content = template || `# ${name}\n\n`;
+  try {
+    if (await invoke("path_exists", { path: joinPath(settings.vault, rel) })) return toast("同名笔记已存在");
+    await invoke("write_text", { path: joinPath(settings.vault, rel), content });
+    if (selectedDir) expanded.add(selectedDir);
+    await loadTree();
+    openFile(flatFiles.find(f => f.rel === rel));
+  } catch (e) { toast("新建失败：" + e); }
+}
+async function newFolder() {
+  if (!settings.vault) return pickVault();
+  const name = prompt("文件夹名称（可多级，如 OSPF/邻居状态）", "新建文件夹");
+  if (!name) return;
+  const rel = (selectedDir ? selectedDir + "/" : "") + name;
+  await invoke("create_dir", { path: joinPath(settings.vault, rel) });
+  expanded.add(rel); if (selectedDir) expanded.add(selectedDir);
+  await loadTree(); toast("已创建文件夹 " + rel);
+}
+
+/* ---------- tabs / editor ---------- */
+async function openFile(entry) {
+  if (!entry) return;
+  const exist = tabs.findIndex(t => t.rel === entry.rel);
+  if (exist >= 0) { activeTab = exist; renderTabs(); showActive(); return; }
+  let content = "";
+  const isText = /\.(md|markdown|txt|py|js|ts|sh|json|log)$/i.test(entry.name);
+  if (isText) {
+    try { content = await invoke("read_text", { path: entry.path }); }
+    catch (e) { toast("读取失败：" + e); return; }
+  }
+  tabs.push({ path: entry.path, rel: entry.rel, name: entry.name, content, dirty: false, mode: "md" });
+  activeTab = tabs.length - 1;
+  renderTabs(); showActive(); renderTree();
+}
+function cur() { return tabs[activeTab]; }
+function renderTabs() {
+  const box = $("#tabs"); box.innerHTML = "";
+  tabs.forEach((t, i) => {
+    const d = document.createElement("div");
+    d.className = "tab" + (i === activeTab ? " on" : "");
+    d.innerHTML = `<span>${esc(t.name)}</span>${t.dirty ? '<span class="dirty">●</span>' : ""}<span class="x">×</span>`;
+    d.onclick = (ev) => {
+      if (ev.target.classList.contains("x")) { closeTab(i); return; }
+      syncFromEditor(); activeTab = i; renderTabs(); showActive(); renderTree();
+    };
+    box.appendChild(d);
+  });
+}
+function closeTab(i) {
+  if (tabs[i].dirty && !confirm("这篇笔记有未保存改动，确定关闭？")) return;
+  tabs.splice(i, 1);
+  activeTab = Math.min(activeTab, tabs.length - 1);
+  renderTabs(); showActive();
+}
+function syncFromEditor() {
+  const t = cur(); if (!t) return;
+  if (t.mode === "rich") {
+    const md = htmlToMd($("#richEditor").innerHTML);
+    if (md !== t.content) { t.content = md; t.dirty = true; }
+  } else if (/\.(md|markdown|txt)$/i.test(t.name)) {
+    const v = $("#editor").value;
+    if (v !== t.content) { t.content = v; t.dirty = true; }
+  }
+}
+function showActive() {
+  const t = cur();
+  $("#editWrap").classList.toggle("hidden", !t);
+  if (!t) { $("#crumbPath").textContent = ""; updateStatus(); renderRight(); return; }
+  $("#crumbPath").textContent = t.rel.split("/").join(" › ");
+  const isPdf = /\.pdf$/i.test(t.name);
+  const isImg = /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(t.name);
+  $("#pdfPane").classList.toggle("hidden", !(isPdf || isImg));
+  $("#sourcePane").classList.toggle("hidden", isPdf || isImg);
+  $("#previewPane").classList.toggle("hidden", isPdf || isImg || !splitOn || t.mode !== "md");
+  if (isPdf || isImg) {
+    $("#pdfFrame").src = convertFileSrc(t.path);
+  } else {
+    $("#editor").value = t.content;
+    $("#richEditor").innerHTML = mdToHtml(t.content, t);
+    applyMode(); refreshEditorMeta();
+  }
+  $$("#modeBtns [data-mode]").forEach(b => b.classList.toggle("on", b.dataset.mode === t.mode));
+  $("#btnSplit").classList.toggle("on", splitOn);
+  updateStatus(); renderRight(); renderOutline();
+}
+function applyMode() {
+  const t = cur(); if (!t) return;
+  $("#editor").classList.toggle("hidden", t.mode === "rich");
+  $("#lineNums").classList.toggle("hidden", t.mode === "rich");
+  $("#richEditor").classList.toggle("hidden", t.mode !== "rich");
+  $("#previewPane").classList.toggle("hidden", !splitOn || t.mode !== "md");
+  if (t.mode === "md") $("#preview").innerHTML = mdToHtml(t.content, t);
+}
+async function saveCurrent(silent) {
+  const t = cur(); if (!t) return;
+  syncFromEditor();
+  try {
+    await invoke("write_text", { path: t.path, content: t.content });
+    t.dirty = false; renderTabs(); updateStatus(); renderRight(); renderOutline();
+    if (!silent) toast("已保存 " + t.rel);
+  } catch (e) { toast("保存失败：" + e); }
+}
+let autosaveTimer = null;
+function onEdit() {
+  const t = cur(); if (!t) return;
+  syncFromEditor(); renderTabs(); refreshEditorMeta(); updateStatus();
+  if (splitOn && t.mode === "md") $("#preview").innerHTML = mdToHtml(t.content, t);
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => { if (t.dirty) saveCurrent(true); }, 1500);
+}
+function refreshEditorMeta() {
+  const v = $("#editor").value;
+  const lines = v.split("\n").length;
+  $("#lineNums").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
+  $("#minimap").textContent = v;
+  syncScroll();
+}
+function syncScroll() {
+  $("#lineNums").scrollTop = $("#editor").scrollTop;
+  const ed = $("#editor");
+  const ratio = ed.scrollHeight > ed.clientHeight ? ed.scrollTop / (ed.scrollHeight - ed.clientHeight) : 0;
+  $("#minimap").scrollTop = ratio * ($("#minimap").scrollHeight - $("#minimap").clientHeight);
+}
+function updateStatus() {
+  const t = cur();
+  $("#stSave").textContent = !settings.vault ? "● 未打开知识库" : t ? (t.dirty ? "● 未保存" : "● 已保存") : "● 知识库已打开";
+  $("#stPath").textContent = t ? t.rel : settings.vault;
+  const content = t ? t.content : "";
+  $("#stWords").textContent = t ? "字数 " + content.replace(/\s/g, "").length : "";
+  const ed = $("#editor");
+  if (t && document.activeElement === ed) {
+    const upto = ed.value.slice(0, ed.selectionStart);
+    $("#stPos").textContent = `行 ${upto.split("\n").length}，列 ${upto.length - upto.lastIndexOf("\n")}`;
+  } else $("#stPos").textContent = "";
+}
+function renderOutline() {
+  const t = cur(); const box = $("#outline"); box.innerHTML = "";
+  if (!t) return;
+  for (const line of t.content.split("\n")) {
+    const m = line.match(/^(#{1,3})\s+(.+)/);
+    if (!m) continue;
+    const d = document.createElement("div");
+    d.textContent = m[2]; d.style.paddingLeft = (18 + (m[1].length - 1) * 14) + "px";
+    d.onclick = () => {
+      const idx = $("#editor").value.indexOf(line);
+      if (idx >= 0) { $("#editor").focus(); $("#editor").setSelectionRange(idx, idx); }
+    };
+    box.appendChild(d);
+  }
+}
+
+/* ---------- markdown ---------- */
+function resolveAsset(src, t) {
+  if (/^(https?:|data:)/.test(src)) return src;
+  const rel = src.startsWith("../") || src.startsWith("./")
+    ? normalizeRel(dirOf(t.rel) + "/" + src) : src;
+  return convertFileSrc(joinPath(settings.vault, rel));
+}
+function normalizeRel(p) {
+  const out = [];
+  for (const seg of p.split("/")) {
+    if (seg === "..") out.pop();
+    else if (seg && seg !== ".") out.push(seg);
+  }
+  return out.join("/");
+}
+function inlineMd(s, t) {
+  s = esc(s);
+  s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m, alt, src) => `<img alt="${alt}" src="${resolveAsset(src, t)}" title="${src}">`);
+  s = s.replace(/\[\[([^\]]+)\]\]/g, (m, name) => `<span class="wikilink" data-wiki="${name}">${name}</span>`);
+  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|\s)#([\w\u4e00-\u9fa5-]+)/g, '$1<span class="tagchip" style="margin:0">#$2</span>');
+  return s;
+}
+function mdToHtml(md, t) {
+  const lines = md.split("\n"); let html = "", i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^```/.test(line)) {
+      let code = ""; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) code += lines[i++] + "\n";
+      i++; html += `<pre>${esc(code)}</pre>`; continue;
+    }
+    const h = line.match(/^(#{1,6})\s+(.+)/);
+    if (h) { html += `<h${h[1].length}>${inlineMd(h[2], t)}</h${h[1].length}>`; i++; continue; }
+    if (/^\s*---+\s*$/.test(line)) { html += "<hr>"; i++; continue; }
+    if (/^\|/.test(line) && i + 1 < lines.length && /^\|[\s:|-]+\|?$/.test(lines[i + 1])) {
+      const head = line.split("|").filter(Boolean).map(c => `<th>${inlineMd(c.trim(), t)}</th>`).join("");
+      i += 2; let rows = "";
+      while (i < lines.length && /^\|/.test(lines[i])) {
+        rows += "<tr>" + lines[i].split("|").filter(Boolean).map(c => `<td>${inlineMd(c.trim(), t)}</td>`).join("") + "</tr>"; i++;
+      }
+      html += `<table><tr>${head}</tr>${rows}</table>`; continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      let items = "";
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items += `<li>${inlineMd(lines[i++].replace(/^\s*[-*]\s+/, ""), t)}</li>`;
+      html += `<ul>${items}</ul>`; continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      let items = "";
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) items += `<li>${inlineMd(lines[i++].replace(/^\s*\d+\.\s+/, ""), t)}</li>`;
+      html += `<ol>${items}</ol>`; continue;
+    }
+    if (/^>\s?/.test(line)) { html += `<blockquote>${inlineMd(line.replace(/^>\s?/, ""), t)}</blockquote>`; i++; continue; }
+    if (line.trim()) html += `<p>${inlineMd(line, t)}</p>`;
+    i++;
+  }
+  return html;
+}
+function htmlToMd(html) {
+  const tmp = document.createElement("div"); tmp.innerHTML = html;
+  const walk = (node) => {
+    let out = "";
+    node.childNodes.forEach(n => {
+      if (n.nodeType === 3) out += n.textContent;
+      else if (n.nodeType === 1) {
+        const tag = n.tagName.toLowerCase();
+        if (tag === "h1") out += "\n# " + walk(n) + "\n";
+        else if (tag === "h2") out += "\n## " + walk(n) + "\n";
+        else if (tag === "h3") out += "\n### " + walk(n) + "\n";
+        else if (tag === "pre") out += "\n```\n" + n.textContent + "\n```\n";
+        else if (tag === "code") out += "`" + n.textContent + "`";
+        else if (tag === "strong" || tag === "b") out += "**" + walk(n) + "**";
+        else if (tag === "li") out += "- " + walk(n) + "\n";
+        else if (tag === "br") out += "\n";
+        else if (tag === "p" || tag === "div") out += walk(n) + "\n";
+        else out += walk(n);
+      }
+    });
+    return out;
+  };
+  return walk(tmp).replace(/\n{3,}/g, "\n\n").trim() + "\n";
+}
+
+/* ---------- right bar / graph / tags ---------- */
+function wikiLinks(content) {
+  return [...content.matchAll(/\[\[([^\]]+)\]\]/g)].map(m => m[1]);
+}
+function noteByName(name) {
+  return flatFiles.find(f => f.name.replace(/\.md$/i, "") === name);
+}
+async function openWiki(name) {
+  const f = noteByName(name);
+  if (f) return openFile(f);
+  if (confirm(`笔记「${name}」还不存在，现在创建？`)) {
+    const rel = name + ".md";
+    await invoke("write_text", { path: joinPath(settings.vault, rel), content: `# ${name}\n\n` });
+    await loadTree(); openFile(flatFiles.find(x => x.rel === rel));
+  }
+}
+function renderRight() {
+  const t = cur();
+  const bl = $("#backlinks"), at = $("#attachments"), tg = $("#tags");
+  bl.innerHTML = ""; at.innerHTML = ""; tg.innerHTML = "";
+  if (!t) { bl.innerHTML = '<div class="item">打开一篇笔记后显示</div>'; return; }
+  const links = wikiLinks(t.content);
+  bl.innerHTML = links.length ? "" : '<div class="item">暂无双链，用 [[笔记名]] 添加</div>';
+  for (const name of links) {
+    const d = document.createElement("div"); d.className = "item";
+    d.textContent = "→ " + name + (noteByName(name) ? "" : "（未创建）");
+    d.onclick = () => openWiki(name); bl.appendChild(d);
+  }
+  const attachRefs = [...t.content.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)].map(m => m[1]).filter(s => !/^https?:/.test(s));
+  const assets = flatFiles.filter(f => f.rel.startsWith(settings.assets + "/"));
+  const shown = new Set();
+  for (const ref of attachRefs) {
+    const rel = normalizeRel(dirOf(t.rel) + "/" + ref);
+    const f = flatFiles.find(x => x.rel === rel);
+    if (f && !shown.has(f.rel)) { shown.add(f.rel); at.appendChild(attachCard(f)); }
+  }
+  if (!shown.size) at.innerHTML = '<div class="item">暂无附件，粘贴截图或点「添加附件」</div>';
+  const tags = [...new Set([...t.content.matchAll(/(^|\s)#([\w\u4e00-\u9fa5-]+)/g)].map(m => m[2]))];
+  tg.innerHTML = tags.length ? "" : '<div class="item">暂无标签，正文写 #标签 添加</div>';
+  for (const tag of tags) {
+    const s = document.createElement("span"); s.className = "tagchip"; s.textContent = "#" + tag;
+    s.onclick = () => { switchView("search"); $("#searchInput").value = "#" + tag; doSearch(); };
+    tg.appendChild(s);
+  }
+}
+function attachCard(f) {
+  const b = badgeFor(f.name);
+  const d = document.createElement("div"); d.className = "attachCard";
+  d.innerHTML = `<span class="badge" style="background:${b.color}">${b.label}</span> ${esc(f.name)}<small>${esc(f.rel)} · 点击打开</small>`;
+  d.onclick = () => openFile(f);
+  return d;
+}
+async function renderGraph() {
+  const box = $("#graphList"); box.innerHTML = "";
+  const notes = flatFiles.filter(f => /\.md$/i.test(f.name));
+  if (!notes.length) { box.innerHTML = '<p class="hint">暂无笔记</p>'; return; }
+  for (const f of notes) {
+    let links = [];
+    try { links = wikiLinks(await invoke("read_text", { path: f.path })); } catch (e) {}
+    const d = document.createElement("div"); d.className = "hit";
+    d.style.cssText = "padding:8px 14px;cursor:pointer;border-bottom:1px solid var(--border)";
+    d.innerHTML = `<b style="color:var(--accent2)">${esc(f.name.replace(/\.md$/i, ""))}</b>` +
+      `<div style="color:var(--dim);font-size:12px;margin-top:2px">${links.length ? "→ " + links.map(esc).join("、") : "暂无双链"}</div>`;
+    d.onclick = () => openFile(f);
+    box.appendChild(d);
+  }
+}
+
+/* ---------- images / attachments ---------- */
+function stampName(ext, original) {
+  if (settings.naming === "original" && original) return original;
+  const d = new Date();
+  const base = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const count = flatFiles.filter(f => f.rel.startsWith(settings.assets + "/" + base)).length + 1;
+  return `${base}-${String(count).padStart(3, "0")}.${ext}`;
+}
+async function saveAsset(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let bin = ""; const chunk = 0x8000;
+  for (let i = 0; i < buf.length; i += chunk) bin += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
+  const ext = (file.name.split(".").pop() || "png").toLowerCase();
+  const name = stampName(ext, file.name);
+  const rel = settings.assets + "/" + name;
+  await invoke("write_binary_base64", { path: joinPath(settings.vault, rel), data: btoa(bin) });
+  await loadTree();
+  return rel;
+}
+async function insertAssetFile(file, asImage) {
+  const t = cur();
+  if (!t) return toast("先打开一篇笔记再插入");
+  try {
+    const rel = await saveAsset(file);
+    const ref = relFromTo(dirOf(t.rel), rel);
+    const text = asImage ? `![${file.name.replace(/\.[^.]+$/, "")}](${ref})` : `[${file.name}](${ref})`;
+    insertAtCursor(text + "\n");
+    toast("已保存到 " + rel + "，正文引用相对路径 " + ref);
+  } catch (e) { toast("插入失败：" + e); }
+}
+function insertAtCursor(text) {
+  const ed = $("#editor");
+  const start = ed.selectionStart;
+  ed.value = ed.value.slice(0, start) + text + ed.value.slice(ed.selectionEnd);
+  ed.focus(); ed.setSelectionRange(start + text.length, start + text.length);
+  onEdit();
+}
+
+/* ---------- snippets ---------- */
+const SNIPPETS = {
+  ospf: "```\n[R1] ospf 1 router-id 1.1.1.1\n[R1-ospf-1] area 0\n[R1-ospf-1-area-0.0.0.0] network 10.0.12.0 0.0.0.255\n```\n",
+  vlan: "```\n[SW1] vlan batch 10 20\n[SW1-GigabitEthernet0/0/1] port link-type trunk\n[SW1-GigabitEthernet0/0/1] port trunk allow-pass vlan 10 20\n```\n",
+  acl: "```\n[R1] acl number 2000\n[R1-acl-basic-2000] rule 5 permit source 192.168.1.0 0.0.0.255\n```\n",
+  nat: "```\n[R1] acl number 2000\n[R1-acl-basic-2000] rule 5 permit source 192.168.1.0 0.0.0.255\n[R1-GigabitEthernet0/0/1] nat outbound 2000\n```\n",
+  vrrp: "```\n[R1-GigabitEthernet0/0/0] vrrp vrid 1 virtual-ip 192.168.1.254\n[R1-GigabitEthernet0/0/0] vrrp vrid 1 priority 120\n```\n",
+  dhcp: "```\n[R1] dhcp enable\n[R1] ip pool LAN\n[R1-ip-pool-LAN] network 192.168.1.0 mask 24\n[R1-ip-pool-LAN] gateway-list 192.168.1.1\n```\n"
+};
+const TEMPLATES = {
+  "实验记录": (n) => `# ${n}\n\n## 实验拓扑\n\n\n## 配置命令\n\n\`\`\`\n\n\`\`\`\n\n## 验证结果\n\n\n`,
+  "排障记录": (n) => `# ${n}\n\n## 现象\n\n\n## 排查过程\n\n\n## 根因\n\n\n## 解决办法\n\n\n`,
+  "命令卡片": (n) => `# ${n}\n\n## 命令\n\n\`\`\`\n\n\`\`\`\n\n## 作用\n\n\n## 关联\n\n[[]]\n`
+};
+
+/* ---------- palette / quick open / search ---------- */
+const COMMANDS = [
+  ["新建笔记", () => newNote()],
+  ["新建文件夹（可多级）", () => newFolder()],
+  ["新建实验记录", () => newNote(TEMPLATES["实验记录"]("实验记录"))],
+  ["新建排障记录", () => newNote(TEMPLATES["排障记录"]("排障记录"))],
+  ["新建命令卡片", () => newNote(TEMPLATES["命令卡片"]("命令卡片"))],
+  ["选择知识库文件夹", () => pickVault()],
+  ["保存当前笔记", () => saveCurrent()],
+  ["切换亮暗主题", () => toggleTheme()],
+  ["分栏预览开关", () => { splitOn = !splitOn; showActive(); }],
+  ["禅模式开关", () => document.body.classList.toggle("zen")],
+  ["插入图片", () => pickAsset(true)],
+  ["添加附件", () => pickAsset(false)],
+  ["全局搜索", () => switchView("search")],
+  ["Git 查看改动", () => { switchView("git"); gitStatus(); }],
+  ["Git 提交并同步", () => { switchView("git"); gitSync(); }],
+  ["打开设置", () => switchView("settings")],
+  ["刷新文件树", () => loadTree()]
+];
+function openPalette(mode) {
+  paletteMode = mode;
+  $("#palette").classList.remove("hidden");
+  const input = $("#paletteInput");
+  input.value = "";
+  input.placeholder = mode === "quick" ? "输入笔记名快速打开…" : "输入命令…";
+  renderPalette("");
+  input.focus();
+}
+function closePalette() { $("#palette").classList.add("hidden"); }
+function renderPalette(q) {
+  const list = $("#paletteList"); list.innerHTML = "";
+  if (paletteMode === "quick") {
+    paletteItems = flatFiles.filter(f => f.rel.toLowerCase().includes(q.toLowerCase())).slice(0, 30)
+      .map(f => ({ label: f.name, sub: f.rel, fn: () => openFile(f) }));
+  } else {
+    paletteItems = COMMANDS.filter(([label]) => label.includes(q))
+      .map(([label, fn]) => ({ label, sub: "命令", fn }));
+  }
+  paletteSel = 0;
+  paletteItems.forEach((item, i) => {
+    const d = document.createElement("div");
+    d.className = "pitem" + (i === paletteSel ? " sel" : "");
+    d.innerHTML = `<span>${esc(item.label)}</span><small>${esc(item.sub)}</small>`;
+    d.onclick = () => { closePalette(); item.fn(); };
+    list.appendChild(d);
+  });
+  if (!paletteItems.length) list.innerHTML = '<div class="pitem">没有匹配项</div>';
+}
+async function doSearch() {
+  const q = $("#searchInput").value.trim();
+  const box = $("#searchResults"); box.innerHTML = "";
+  if (!q || !settings.vault) return;
+  const hits = await invoke("search_all", { root: settings.vault, query: q });
+  if (!hits.length) { box.innerHTML = '<p class="hint">没有找到</p>'; return; }
+  for (const h of hits) {
+    const d = document.createElement("div"); d.className = "hit";
+    d.innerHTML = `<b>${esc(h.rel)}:${h.line}</b><div>${esc(h.text)}</div>`;
+    d.onclick = async () => {
+      await openFile(flatFiles.find(f => f.rel === h.rel));
+      const ed = $("#editor");
+      const lines = ed.value.split("\n");
+      const idx = lines.slice(0, h.line - 1).join("\n").length + (h.line > 1 ? 1 : 0);
+      ed.focus(); ed.setSelectionRange(idx, idx + (lines[h.line - 1] || "").length);
+    };
+    box.appendChild(d);
+  }
+}
+function pickAsset(asImage) {
+  const fp = $("#filePicker");
+  fp.accept = asImage ? "image/*" : "";
+  fp.onchange = () => { if (fp.files[0]) insertAssetFile(fp.files[0], asImage); fp.value = ""; };
+  fp.click();
+}
+async function gitStatus() {
+  try {
+    const out = await invoke("git_status", { root: settings.vault });
+    $("#gitOut").textContent = out.trim() ? out : "工作区干净，没有未提交改动。";
+  } catch (e) { $("#gitOut").textContent = "Git 状态读取失败（知识库可能还不是 Git 仓库）：\n" + e; }
+}
+async function gitSync() {
+  try {
+    const out = await invoke("git_sync", { root: settings.vault, message: "IsleNote 同步 " + new Date().toLocaleString() });
+    $("#gitOut").textContent = out || "同步完成。";
+    toast("Git 同步完成");
+  } catch (e) { $("#gitOut").textContent = "Git 同步失败：\n" + e; }
+}
+
+/* ---------- views / settings ---------- */
+function switchView(name) {
+  $$(".act[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
+  for (const v of ["Files", "Search", "Graph", "Git", "Settings", "About"]) {
+    $("#side" + v).classList.toggle("hidden", v.toLowerCase() !== name);
+  }
+  if (name === "graph") renderGraph();
+  if (name === "search") $("#searchInput").focus();
+}
+function syncSettingsUI() {
+  $("#setVault").value = settings.vault || "";
+  $("#setAssets").value = settings.assets;
+  $("#setNaming").value = settings.naming;
+  $("#setTheme").value = settings.theme;
+  $("#setFont").value = settings.fontSize;
+  $("#setColorIcons").checked = settings.colorIcons;
+  $("#setMinimap").checked = settings.minimap;
+  $("#setJson").value = JSON.stringify(settings, null, 2);
+}
+
+/* ---------- first run: setup + bird animation ---------- */
+let animTimer = null;
+function playBirdAnimation(done) {
+  const fr = $("#firstRun"), stage = $("#animStage");
+  $("#setupCard").classList.add("hidden");
+  stage.classList.remove("hidden");
+  fr.classList.remove("hidden");
+  // restart CSS animations
+  const svg = $("#animSvg");
+  const clone = svg.cloneNode(true);
+  svg.replaceWith(clone);
+  let finished = false;
+  const finish = () => {
+    if (finished) return; finished = true;
+    clearTimeout(animTimer);
+    fr.classList.add("hidden");
+    stage.classList.add("hidden");
+    if (done) done();
+  };
+  stage.onclick = finish;               // click to skip
+  animTimer = setTimeout(finish, 2900); // ~2.9s then enter main UI
+}
+async function firstRunSetup() {
+  const fr = $("#firstRun");
+  fr.classList.remove("hidden");
+  $("#setupCard").classList.remove("hidden");
+  $("#animStage").classList.add("hidden");
+  let chosen = "";
+  $("#btnSetupPick").onclick = async () => {
+    try {
+      const picked = await T.dialog.open({ directory: true, multiple: false, title: "选择知识库文档位置（可新建文件夹）" });
+      if (!picked) return;
+      chosen = picked;
+      $("#setupPath").value = picked;
+      $("#btnSetupDone").disabled = false;
+      $("#setupHint").textContent = "知识库将建在这里：" + picked + "（笔记 .md 文件与 assets 附件文件夹都在其中）";
+    } catch (e) { toast("选择位置失败：" + e); }
+  };
+  $("#btnSetupDone").onclick = async () => {
+    if (!chosen) return;
+    settings.vault = chosen;
+    settings.firstRunDone = true;
+    saveSettings();
+    try {
+      await invoke("create_dir", { path: joinPath(chosen, settings.assets) });
+      await loadTree();
+      if (!flatFiles.some(f => /\.md$/i.test(f.name))) await seedVault();
+    } catch (e) { toast("初始化知识库失败：" + e); }
+    playBirdAnimation(() => toast("欢迎来到知屿，知识库：" + chosen));
+  };
+}
+
+/* ---------- events ---------- */
+function bindEvents() {
+  $$(".act[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
+  $("#actTheme").onclick = toggleTheme;
+  $("#stTheme").onclick = toggleTheme;
+  $("#stPanel").onclick = () => $("#bottomPanel").classList.toggle("hidden");
+  $("#btnClosePanel").onclick = () => $("#bottomPanel").classList.add("hidden");
+  $("#btnNewNote").onclick = () => newNote();
+  $("#btnNewFolder").onclick = () => newFolder();
+  $("#btnRefresh").onclick = () => loadTree();
+  $("#btnWelcomePick").onclick = pickVault;
+  $("#btnPickVault").onclick = pickVault;
+  $("#btnGitStatus").onclick = gitStatus;
+  $("#btnGitSync").onclick = gitSync;
+  $("#btnReplayAnim").onclick = () => playBirdAnimation();
+  const openUrl = async (u) => { try { await T.opener.openUrl(u); } catch (e) { window.open(u, "_blank"); } };
+  $("#btnCheckUpdate").onclick = () => openUrl("https://github.com/chuxians0/IsleNote/releases");
+  $("#btnOpenRepo").onclick = () => openUrl("https://github.com/chuxians0/IsleNote");
+  $("#btnInsertImg").onclick = () => pickAsset(true);
+  $("#btnAttach").onclick = () => pickAsset(false);
+  $("#btnZen").onclick = () => document.body.classList.toggle("zen");
+  $("#btnSplit").onclick = () => { splitOn = !splitOn; showActive(); };
+  $$("#modeBtns [data-mode]").forEach(b => b.onclick = () => {
+    const t = cur(); if (!t) return;
+    syncFromEditor(); t.mode = b.dataset.mode;
+    if (t.mode === "rich") $("#richEditor").innerHTML = mdToHtml(t.content, t);
+    if (t.mode !== "rich") $("#editor").value = t.content;
+    $$("#modeBtns [data-mode]").forEach(x => x.classList.toggle("on", x === b));
+    applyMode();
+  });
+  $$("#titlebar .menu").forEach(m => m.onclick = () => {
+    const map = { newNote: () => newNote(), palette: () => openPalette("command"),
+      toggleTheme, quickOpen: () => openPalette("quick"),
+      about: () => switchView("about") };
+    if (map[m.dataset.cmd]) map[m.dataset.cmd]();
+  });
+  const win = T && T.window ? T.window.getCurrentWindow() : null;
+  if (win) {
+    $("#btnMin").onclick = () => win.minimize();
+    $("#btnMax").onclick = () => win.toggleMaximize();
+    $("#btnClose").onclick = () => win.close();
+  }
+  const ed = $("#editor");
+  ed.addEventListener("input", onEdit);
+  ed.addEventListener("scroll", syncScroll);
+  ed.addEventListener("keyup", updateStatus);
+  ed.addEventListener("click", updateStatus);
+  $("#richEditor").addEventListener("input", onEdit);
+  ed.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const start = ed.selectionStart;
+      const before = ed.value.slice(0, start);
+      const m = before.match(/([a-z]+)$/);
+      if (m && SNIPPETS[m[1]]) {
+        ed.value = before.slice(0, before.length - m[1].length) + SNIPPETS[m[1]] + ed.value.slice(start);
+        const pos = before.length - m[1].length + SNIPPETS[m[1]].length;
+        ed.setSelectionRange(pos, pos);
+        toast("已展开 " + m[1] + " 命令模板");
+      } else {
+        ed.value = before + "  " + ed.value.slice(start);
+        ed.setSelectionRange(start + 2, start + 2);
+      }
+      onEdit();
+    }
+  });
+  document.addEventListener("paste", (e) => {
+    const item = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith("image/"));
+    if (item && cur()) {
+      e.preventDefault();
+      const file = item.getAsFile();
+      const named = new File([file], "截图.png", { type: file.type });
+      insertAssetFile(named, true);
+    }
+  });
+  document.addEventListener("dragover", (e) => e.preventDefault());
+  document.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file && cur()) insertAssetFile(file, file.type.startsWith("image/"));
+  });
+  $("#preview").addEventListener("click", (e) => {
+    const wiki = e.target.closest("[data-wiki]");
+    if (wiki) return openWiki(wiki.dataset.wiki);
+    if (e.target.tagName === "IMG") window.open(e.target.src, "_blank");
+  });
+  $("#richEditor").addEventListener("click", (e) => {
+    const wiki = e.target.closest("[data-wiki]");
+    if (wiki) openWiki(wiki.dataset.wiki);
+  });
+  $("#searchInput").addEventListener("input", () => {
+    clearTimeout(window._searchT); window._searchT = setTimeout(doSearch, 300);
+  });
+  const pi = $("#paletteInput");
+  pi.addEventListener("input", () => renderPalette(pi.value.trim()));
+  pi.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      paletteSel = (paletteSel + (e.key === "ArrowDown" ? 1 : -1) + paletteItems.length) % Math.max(paletteItems.length, 1);
+      $$("#paletteList .pitem").forEach((d, i) => d.classList.toggle("sel", i === paletteSel));
+    } else if (e.key === "Enter" && paletteItems[paletteSel]) {
+      const item = paletteItems[paletteSel]; closePalette(); item.fn();
+    } else if (e.key === "Escape") closePalette();
+  });
+  $("#palette").addEventListener("click", (e) => { if (e.target.id === "palette") closePalette(); });
+  document.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.shiftKey && e.code === "KeyP") { e.preventDefault(); openPalette("command"); }
+    else if (mod && e.shiftKey && e.code === "KeyF") { e.preventDefault(); switchView("search"); }
+    else if (mod && e.code === "KeyP") { e.preventDefault(); openPalette("quick"); }
+    else if (mod && e.code === "KeyS") { e.preventDefault(); saveCurrent(); }
+    else if (e.key === "Escape") { closePalette(); document.body.classList.remove("zen"); }
+  });
+  // settings bindings
+  $("#setAssets").onchange = (e) => { settings.assets = e.target.value.trim() || "assets"; saveSettings(); };
+  $("#setNaming").onchange = (e) => { settings.naming = e.target.value; saveSettings(); };
+  $("#setTheme").onchange = (e) => { settings.theme = e.target.value; saveSettings(); applyTheme(); };
+  $("#setFont").onchange = (e) => { settings.fontSize = Math.min(22, Math.max(12, +e.target.value || 14)); saveSettings(); applyTheme(); };
+  $("#setColorIcons").onchange = (e) => { settings.colorIcons = e.target.checked; saveSettings(); renderTree(); };
+  $("#setMinimap").onchange = (e) => { settings.minimap = e.target.checked; saveSettings(); applyTheme(); };
+  $("#btnApplyJson").onclick = () => {
+    try {
+      Object.assign(settings, JSON.parse($("#setJson").value));
+      saveSettings(); applyTheme(); loadTree(); toast("设置 JSON 已应用");
+    } catch (e) { toast("JSON 格式不对：" + e.message); }
+  };
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+    if (settings.theme === "system") applyTheme();
+  });
+}
+
+/* ---------- init ---------- */
+(async function init() {
+  bindEvents();
+  syncSettingsUI();
+  applyTheme();
+  log("知屿 IsleNote v0.1.0 启动");
+  if (!settings.vault || !settings.firstRunDone) {
+    // first launch: setup vault location, then bird animation, then main UI
+    await firstRunSetup();
+  } else {
+    // returning user: straight into main UI, remembered vault, no animation
+    try { await loadTree(); }
+    catch (e) {
+      toast("原知识库路径打不开（" + settings.vault + "），请重新设置位置");
+      settings.firstRunDone = false; saveSettings();
+      await firstRunSetup();
+    }
+  }
+})();
