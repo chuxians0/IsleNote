@@ -7,7 +7,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 
 const settings = Object.assign({
   vault: "", assets: "assets", naming: "date", theme: "dark",
-  fontSize: 15, uiFontSize: 15, colorIcons: true, minimap: true, everythingEnabled: true
+  fontSize: 15, uiFontSize: 15, colorIcons: true, minimap: true, everythingEnabled: true, closeAction: "ask"
 }, JSON.parse(localStorage.getItem("islenote-settings") || "{}"));
 if (!settings._fontV3) { settings.uiFontSize = Math.max(15, settings.uiFontSize || 15); settings.fontSize = Math.max(15, settings.fontSize || 15); settings._fontV3 = true; localStorage.setItem("islenote-settings", JSON.stringify(settings)); }
 function saveSettings() { localStorage.setItem("islenote-settings", JSON.stringify(settings)); syncSettingsUI(); }
@@ -88,7 +88,7 @@ function closeAppDialog(value) {
   $("#appDialog").classList.add("hidden");
   resolve(value);
 }
-function showAppDialog({ title, message = "", label = "", value = "", placeholder = "", confirmText = "确定", cancelText = "取消", input = false, selectValue = true }) {
+function showAppDialog({ title, message = "", label = "", value = "", placeholder = "", confirmText = "确定", cancelText = "取消", extraText = "", input = false, selectValue = true }) {
   if (dialogResolve) closeAppDialog(input ? null : false);
   return new Promise((resolve) => {
     dialogResolve = resolve;
@@ -105,6 +105,8 @@ function showAppDialog({ title, message = "", label = "", value = "", placeholde
     field.classList.toggle("hidden", !input);
     $("#dialogOk").textContent = confirmText;
     $("#dialogCancel").textContent = cancelText;
+    $("#dialogExtra").textContent = extraText;
+    $("#dialogExtra").classList.toggle("hidden", !extraText);
     $("#appDialog").classList.remove("hidden");
     requestAnimationFrame(() => {
       if (input) {
@@ -127,6 +129,7 @@ $("#dialogOk").addEventListener("click", () => {
   const field = $("#dialogInput");
   closeAppDialog(field.classList.contains("hidden") ? true : field.value.trim());
 });
+$("#dialogExtra").addEventListener("click", () => closeAppDialog("extra"));
 $("#dialogCancel").addEventListener("click", () => {
   const field = $("#dialogInput");
   closeAppDialog(field.classList.contains("hidden") ? false : null);
@@ -675,8 +678,6 @@ const COMMANDS = [
   ["添加附件", () => pickAsset(false)],
   ["全局搜索", () => switchView("search")],
   ["全电脑搜索（Everything）", () => switchView("everything")],
-  ["Git 查看改动", () => { switchView("git"); gitStatus(); }],
-  ["Git 提交并同步", () => { switchView("git"); gitSync(); }],
   ["打开设置", () => switchView("settings")],
   ["刷新文件树", () => loadTree()]
 ];
@@ -929,7 +930,7 @@ function draggedEverythingItem(e) {
 /* ---------- views / settings ---------- */
 function switchView(name) {
   $$(".act[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
-  for (const v of ["Files", "Search", "Graph", "Git", "Settings", "About", "Everything"]) {
+  for (const v of ["Files", "Search", "Graph", "Settings", "About", "Everything"]) {
     $("#side" + v).classList.toggle("hidden", v.toLowerCase() !== name);
   }
   $("#sidebar").classList.toggle("wide", name === "everything");
@@ -950,6 +951,7 @@ function syncSettingsUI() {
   $("#setColorIcons").checked = settings.colorIcons;
   $("#setMinimap").checked = settings.minimap;
   $("#setEverything").checked = settings.everythingEnabled !== false;
+  $("#setCloseAction").value = settings.closeAction || "ask";
   $("#setJson").value = JSON.stringify(settings, null, 2);
 }
 
@@ -1037,6 +1039,52 @@ async function firstRunSetup() {
   };
 }
 
+/* ---------- 关闭窗口：退出 / 最小化到托盘 ---------- */
+let allowRealClose = false;
+async function requestClose(win) {
+  const act = settings.closeAction || "ask";
+  if (act === "exit") { allowRealClose = true; win.close(); return; }
+  if (act === "tray") { await win.hide(); toast("已最小化到后台，点系统托盘幼鸟图标打开"); return; }
+  const r = await showAppDialog({
+    title: "关闭知屿 IsleNote",
+    message: "退出程序，还是最小化到后台（系统托盘）？最小化后点托盘幼鸟图标可直接打开主界面。之后可在设置「关闭窗口时」里改默认行为。",
+    confirmText: "退出程序", extraText: "最小化到后台", cancelText: "取消"
+  });
+  if (r === true) { allowRealClose = true; win.close(); }
+  else if (r === "extra") { await win.hide(); toast("已最小化到后台，点系统托盘幼鸟图标打开"); }
+}
+
+/* ---------- 自动更新（Tauri updater） ---------- */
+async function checkForUpdate() {
+  const status = $("#updateStatus"), btn = $("#btnCheckUpdate");
+  if (!T || !T.updater) { status.textContent = "当前环境不支持应用内更新，请到 GitHub Release 页下载最新版。"; return; }
+  btn.disabled = true;
+  status.textContent = "正在检查更新…";
+  try {
+    const update = await T.updater.check();
+    if (!update) { status.textContent = "已是最新版本 v0.3.2。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.2") + "）" +
+      (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
+    const ok = await askConfirm("发现新版本 v" + update.version,
+      "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
+    if (!ok) { status.textContent = "已取消更新，可随时再点「检查更新」。"; return; }
+    let downloaded = 0, total = 0;
+    await update.downloadAndInstall((ev) => {
+      if (ev.event === "Started") { total = ev.data.contentLength || 0; status.textContent = "正在下载更新…"; }
+      else if (ev.event === "Progress") {
+        downloaded += ev.data.chunkLength;
+        status.textContent = total
+          ? "正在下载更新 " + Math.min(100, Math.round(downloaded / total * 100)) + "%（" + (downloaded / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB）"
+          : "正在下载更新，已下载 " + (downloaded / 1048576).toFixed(1) + " MB";
+      } else if (ev.event === "Finished") status.textContent = "下载完成，正在安装并重启…";
+    });
+    status.textContent = "安装完成，正在重启…";
+    if (T.process && T.process.relaunch) await T.process.relaunch();
+  } catch (e) {
+    status.textContent = "检查更新失败：" + e + "。可稍后重试，或到 GitHub Release 页手动下载。";
+  } finally { btn.disabled = false; }
+}
+
 /* ---------- events ---------- */
 function bindEvents() {
   $$(".act[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
@@ -1051,11 +1099,9 @@ function bindEvents() {
   $("#btnRefresh").onclick = () => loadTree();
   $("#btnWelcomePick").onclick = pickVault;
   $("#btnPickVault").onclick = pickVault;
-  $("#btnGitStatus").onclick = gitStatus;
-  $("#btnGitSync").onclick = gitSync;
   $("#btnReplayAnim").onclick = () => playBirdAnimation();
   const openUrl = async (u) => { try { await T.opener.openUrl(u); } catch (e) { window.open(u, "_blank"); } };
-  $("#btnCheckUpdate").onclick = () => openUrl("https://github.com/chuxians0/IsleNote/releases");
+  $("#btnCheckUpdate").onclick = checkForUpdate;
   $("#btnOpenRepo").onclick = () => openUrl("https://github.com/chuxians0/IsleNote");
   $("#btnInsertImg").onclick = () => pickAsset(true);
   $("#btnAttach").onclick = () => pickAsset(false);
@@ -1079,7 +1125,12 @@ function bindEvents() {
   if (win) {
     $("#btnMin").onclick = () => win.minimize();
     $("#btnMax").onclick = () => win.toggleMaximize();
-    $("#btnClose").onclick = () => win.close();
+    $("#btnClose").onclick = () => requestClose(win);
+    if (win.onCloseRequested) win.onCloseRequested((e) => {
+      if (allowRealClose) return;
+      e.preventDefault();
+      requestClose(win);
+    });
     const syncMaxIcon = async () => {
       try {
         const maxed = await win.isMaximized();
@@ -1229,6 +1280,7 @@ function bindEvents() {
   $("#setUiFont").oninput = (e) => { settings.uiFontSize = Math.min(19, Math.max(13, +e.target.value || 15)); saveSettings(); applyTheme(); };
   $("#setColorIcons").onchange = (e) => { settings.colorIcons = e.target.checked; saveSettings(); renderTree(); };
   $("#setMinimap").onchange = (e) => { settings.minimap = e.target.checked; saveSettings(); applyTheme(); };
+  $("#setCloseAction").onchange = (e) => { settings.closeAction = e.target.value; saveSettings(); toast("关闭窗口时：" + e.target.selectedOptions[0].textContent); };
   $("#setEverything").onchange = (e) => {
     settings.everythingEnabled = e.target.checked; saveSettings(); refreshEverythingStatus();
     toast(settings.everythingEnabled ? "全电脑搜索已启用，Ctrl+Shift+E 打开" : "全电脑搜索已关闭");
