@@ -167,9 +167,6 @@ async function pickVault() {
     settings.vault = picked; saveSettings();
     await loadTree();
     toast("知识库已打开：" + picked);
-    if (!flatFiles.some(f => /\.md$/i.test(f.name))) {
-      await seedVault();
-    }
   } catch (e) { toast("选择文件夹失败：" + e); }
 }
 async function seedVault() {
@@ -195,6 +192,7 @@ async function loadTree() {
   $("#vaultPath").textContent = settings.vault;
   $("#titleCenterText").textContent = "知屿 IsleNote — " + settings.vault;
   $("#welcome").classList.add("hidden");
+  $("#emptyState").classList.toggle("hidden", tree.length > 0 || !!cur());
   renderTree(); renderGraph(); updateStatus();
 }
 const expanded = new Set(JSON.parse(localStorage.getItem("islenote-expanded") || "[]"));
@@ -369,6 +367,7 @@ function syncFromEditor() {
 function showActive() {
   const t = cur();
   $("#editWrap").classList.toggle("hidden", !t);
+  $("#emptyState").classList.toggle("hidden", !!t || tree.length > 0 || !settings.vault);
   if (!t) { $("#crumbPath").textContent = ""; updateStatus(); renderRight(); return; }
   $("#crumbPath").textContent = t.rel.split("/").join(" › ");
   const isPdf = /\.pdf$/i.test(t.name);
@@ -990,7 +989,7 @@ async function firstRunSetup() {
       chosen = picked;
       $("#setupPath").value = picked;
       $("#btnSetupDone").disabled = false;
-      $("#setupHint").textContent = "知识库将建在这里：" + picked + "（笔记 .md 文件与 assets 附件文件夹都在其中）";
+      $("#setupHint").textContent = "知识库就在这里：" + picked + "（默认保持空白，什么都不预装；笔记与附件之后按需生成）";
     } catch (e) { toast("选择位置失败：" + e); }
   };
   $("#btnSetupDone").onclick = async () => {
@@ -998,10 +997,10 @@ async function firstRunSetup() {
     settings.vault = chosen;
     saveSettings();
     try {
-      await invoke("create_dir", { path: joinPath(chosen, settings.assets) });
       await loadTree();
-      if (!flatFiles.some(f => /\.md$/i.test(f.name))) await seedVault();
-    } catch (e) { toast("初始化知识库失败：" + e); }
+      // 预装默认什么都没有：不建文件夹、不建文件；用户主动勾选才生成示例
+      if ($("#setupSeed").checked && !flatFiles.some(f => /\.md$/i.test(f.name))) await seedVault();
+    } catch (e) { toast("打开知识库失败：" + e); }
     // 第二步：全电脑搜索（Everything）检测，可跳过
     $("#setupCard").classList.add("hidden");
     $("#everythingCard").classList.remove("hidden");
@@ -1046,6 +1045,8 @@ function bindEvents() {
   $("#stPanel").onclick = () => $("#bottomPanel").classList.toggle("hidden");
   $("#btnClosePanel").onclick = () => $("#bottomPanel").classList.add("hidden");
   $("#btnNewNote").onclick = () => newNote();
+  $("#btnEmptyNewNote").onclick = () => newNote();
+  $("#btnEmptyNewFolder").onclick = () => newFolder();
   $("#btnNewFolder").onclick = () => newFolder();
   $("#btnRefresh").onclick = () => loadTree();
   $("#btnWelcomePick").onclick = pickVault;
@@ -1261,7 +1262,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.1 启动");
+  log("知屿 IsleNote v0.3.2 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
