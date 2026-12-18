@@ -77,7 +77,7 @@ jobs:
           } > release-notes.md
           sig_file="${exe}.sig"
           if [ ! -f "$sig_file" ]; then echo "::error::缺少更新签名文件 $sig_file"; exit 1; fi
-          node -e '
+          EXE_PATH="$exe" node -e '
             const fs=require("fs");
             const version=process.env.VERSION;
             const exe=process.env.EXE_PATH.split("/").pop();
