@@ -355,3 +355,12 @@ select option{background:var(--side);color:var(--text)}
 #dialogCancel:hover{background:var(--hover);color:var(--bright)}
 #dialogOk{background:var(--accent);border:1px solid var(--accent);color:#fff;font-weight:600}
 #dialogOk:hover{background:var(--accent2);border-color:var(--accent2)}
+
+#emptyState{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:40px;text-align:center}
+#emptyState.hidden{display:none}
+#emptyState img{width:88px;height:88px;border-radius:20px;opacity:.92}
+#emptyState h1{font-size:28px;color:var(--bright)}
+#emptyState p{max-width:520px;line-height:1.9;color:var(--dim)}
+.emptyBtns{display:flex;gap:12px}
+button.big.ghost{background:transparent;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 22px;cursor:pointer;font-size:15px}
+button.big.ghost:hover{border-color:var(--accent);color:var(--accent2)}
