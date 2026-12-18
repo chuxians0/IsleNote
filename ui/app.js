@@ -78,6 +78,67 @@ function toast(msg) {
   log(msg);
 }
 
+
+/* ---------- 自绘对话框（替代原生 prompt / confirm / alert） ---------- */
+let dialogResolve = null;
+function closeAppDialog(value) {
+  if (!dialogResolve) return;
+  const resolve = dialogResolve;
+  dialogResolve = null;
+  $("#appDialog").classList.add("hidden");
+  resolve(value);
+}
+function showAppDialog({ title, message = "", label = "", value = "", placeholder = "", confirmText = "确定", cancelText = "取消", input = false, selectValue = true }) {
+  if (dialogResolve) closeAppDialog(input ? null : false);
+  return new Promise((resolve) => {
+    dialogResolve = resolve;
+    $("#dialogTitle").textContent = title;
+    const msg = $("#dialogMessage");
+    msg.textContent = message;
+    msg.classList.toggle("hidden", !message);
+    const lab = $("#dialogLabel");
+    lab.textContent = label;
+    lab.classList.toggle("hidden", !input || !label);
+    const field = $("#dialogInput");
+    field.value = value;
+    field.placeholder = placeholder;
+    field.classList.toggle("hidden", !input);
+    $("#dialogOk").textContent = confirmText;
+    $("#dialogCancel").textContent = cancelText;
+    $("#appDialog").classList.remove("hidden");
+    requestAnimationFrame(() => {
+      if (input) {
+        field.focus();
+        if (selectValue) field.select();
+        else field.setSelectionRange(field.value.length, field.value.length);
+      } else {
+        $("#dialogOk").focus();
+      }
+    });
+  });
+}
+function askPrompt(title, value = "", options = {}) {
+  return showAppDialog({ title, label: options.label || title, value, placeholder: options.placeholder || "", confirmText: options.confirmText || "确定", input: true });
+}
+function askConfirm(title, message = "", options = {}) {
+  return showAppDialog({ title, message, confirmText: options.confirmText || "确定", cancelText: options.cancelText || "取消", input: false });
+}
+$("#dialogOk").addEventListener("click", () => {
+  const field = $("#dialogInput");
+  closeAppDialog(field.classList.contains("hidden") ? true : field.value.trim());
+});
+$("#dialogCancel").addEventListener("click", () => {
+  const field = $("#dialogInput");
+  closeAppDialog(field.classList.contains("hidden") ? false : null);
+});
+$("#appDialog").addEventListener("mousedown", (e) => {
+  if (e.target === e.currentTarget) $("#dialogCancel").click();
+});
+$("#appDialog").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("#dialogCancel").click(); }
+  else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); $("#dialogOk").click(); }
+});
+
 /* ---------- theme ---------- */
 function applyTheme() {
   let t = settings.theme;
@@ -207,7 +268,7 @@ function folderMenu(ev, e) {
       renderTree(); toast("文件夹颜色已更换（再点一次再换）");
     }],
     ["删除文件夹", async () => {
-      if (!confirm(`删除文件夹「${e.name}」及其全部内容？此操作不可恢复。`)) return;
+      if (!await askConfirm("删除文件夹", `删除文件夹「${e.name}」及其全部内容？此操作不可恢复。`, { confirmText: "删除" })) return;
       await invoke("delete_path", { path: e.path }); await loadTree(); toast("已删除 " + e.rel);
     }]
   ]);
@@ -218,7 +279,7 @@ function fileMenu(ev, e) {
     ["重命名", () => renameEntry(e)],
     ["在资源管理器中显示", async () => { try { await T.opener.revealItemInDir(e.path); } catch (err) { toast("" + err); } }],
     ["删除", async () => {
-      if (!confirm(`删除「${e.name}」？此操作不可恢复。`)) return;
+      if (!await askConfirm("删除文件", `删除「${e.name}」？此操作不可恢复。`, { confirmText: "删除" })) return;
       await invoke("delete_path", { path: e.path });
       tabs = tabs.filter(t => t.rel !== e.rel); activeTab = Math.min(activeTab, tabs.length - 1);
       await loadTree(); renderTabs(); showActive();
@@ -226,7 +287,7 @@ function fileMenu(ev, e) {
   ]);
 }
 async function renameEntry(e) {
-  const name = prompt("新名称", e.name);
+  const name = await askPrompt("重命名", e.name, { label: "新名称", confirmText: "重命名" });
   if (!name || name === e.name) return;
   const toRel = (dirOf(e.rel) ? dirOf(e.rel) + "/" : "") + name;
   try {
@@ -238,7 +299,7 @@ async function renameEntry(e) {
 }
 async function newNote(template) {
   if (!settings.vault) return pickVault();
-  const name = prompt("笔记名称（不用写 .md）", "未命名笔记");
+  const name = await askPrompt("新建笔记", "未命名笔记", { label: "笔记名称（不用写 .md）", confirmText: "创建" });
   if (!name) return;
   const rel = (selectedDir ? selectedDir + "/" : "") + name.replace(/\.md$/i, "") + ".md";
   const content = template || `# ${name}\n\n`;
@@ -252,7 +313,7 @@ async function newNote(template) {
 }
 async function newFolder() {
   if (!settings.vault) return pickVault();
-  const name = prompt("文件夹名称（可多级，如 OSPF/邻居状态）", "新建文件夹");
+  const name = await askPrompt("新建文件夹", "新建文件夹", { label: "文件夹名称（可多级，如 OSPF/邻居状态）", confirmText: "创建" });
   if (!name) return;
   const rel = (selectedDir ? selectedDir + "/" : "") + name;
   await invoke("create_dir", { path: joinPath(settings.vault, rel) });
@@ -289,8 +350,8 @@ function renderTabs() {
     box.appendChild(d);
   });
 }
-function closeTab(i) {
-  if (tabs[i].dirty && !confirm("这篇笔记有未保存改动，确定关闭？")) return;
+async function closeTab(i) {
+  if (tabs[i].dirty && !await askConfirm("关闭笔记", "这篇笔记有未保存改动，确定关闭？", { confirmText: "关闭" })) return;
   tabs.splice(i, 1);
   activeTab = Math.min(activeTab, tabs.length - 1);
   renderTabs(); showActive();
@@ -488,7 +549,7 @@ function noteByName(name) {
 async function openWiki(name) {
   const f = noteByName(name);
   if (f) return openFile(f);
-  if (confirm(`笔记「${name}」还不存在，现在创建？`)) {
+  if (await askConfirm("创建笔记", `笔记「${name}」还不存在，现在创建？`, { confirmText: "创建" })) {
     const rel = name + ".md";
     await invoke("write_text", { path: joinPath(settings.vault, rel), content: `# ${name}\n\n` });
     await loadTree(); openFile(flatFiles.find(x => x.rel === rel));
@@ -1200,7 +1261,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.0 启动");
+  log("知屿 IsleNote v0.3.1 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
