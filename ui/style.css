@@ -130,16 +130,16 @@ body.zen #editor{padding:30px max(60px,18vw)}
 
 /* first run */
 #firstRun{position:fixed;inset:0;z-index:200;background:linear-gradient(160deg,#f7efdc,#e9f2ec 60%,#dcefe9);display:flex;align-items:center;justify-content:center;color:#22302a}
-#setupCard{width:min(560px,92vw);background:#fffdf7;border:1px solid #e6dfd0;border-radius:22px;box-shadow:0 28px 80px rgba(60,50,20,.25);padding:38px 44px;text-align:center}
-#setupCard img{width:118px;height:118px;border-radius:26px}
-#setupCard h1{font-size:30px;margin:14px 0 4px}
-#setupCard .slogan{color:#0f766e;font-size:14px;margin-bottom:22px}
-#setupCard h2{font-size:18px;text-align:left;margin-bottom:10px}
-#setupCard p{text-align:left;line-height:1.85;color:#46534c;font-size:13.5px}
-#setupCard .row{display:flex;gap:10px;margin:18px 0 6px}
+#setupCard,#everythingCard{width:min(560px,92vw);background:#fffdf7;border:1px solid #e6dfd0;border-radius:22px;box-shadow:0 28px 80px rgba(60,50,20,.25);padding:38px 44px;text-align:center}
+#setupCard img,#everythingCard img{width:118px;height:118px;border-radius:26px}
+#setupCard h1,#everythingCard h1{font-size:30px;margin:14px 0 4px}
+#setupCard .slogan,#everythingCard .slogan{color:#0f766e;font-size:14px;margin-bottom:22px}
+#setupCard h2,#everythingCard h2{font-size:18px;text-align:left;margin-bottom:10px}
+#setupCard p,#everythingCard p{text-align:left;line-height:1.85;color:#46534c;font-size:13.5px}
+#setupCard .row,#everythingCard .row{display:flex;gap:10px;margin:18px 0 6px}
 #setupPath{flex:1;border:1px solid #d8d2c2;border-radius:10px;padding:11px 14px;background:#f6f1e6;color:#22302a;font-size:13px}
-#setupCard .primary.big{margin-top:16px;width:100%}
-#setupCard .primary.big:disabled{background:#b9c4bc;cursor:not-allowed}
+#setupCard .primary.big,#everythingCard .primary.big{margin-top:16px;width:100%}
+#setupCard .primary.big:disabled,#everythingCard .primary.big:disabled{background:#b9c4bc;cursor:not-allowed}
 #animStage{text-align:center;cursor:pointer;user-select:none}
 #animSvg{width:min(680px,92vw);height:auto}
 #animBird{animation:birdFly 2.6s cubic-bezier(.3,.7,.4,1) forwards}

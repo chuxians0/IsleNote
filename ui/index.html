@@ -77,6 +77,11 @@
         <label>编辑器字号</label><input id="setFont" type="number" min="12" max="22">
         <label class="check"><input type="checkbox" id="setColorIcons"> 彩色文件/文件夹图标</label>
         <label class="check"><input type="checkbox" id="setMinimap"> 显示小地图</label>
+        <label>全电脑搜索（Everything）</label>
+        <label class="check"><input type="checkbox" id="setEverything"> 启用全电脑搜索（Ctrl+Shift+E）</label>
+        <p class="hint" id="setEverythingStatus">正在检测 Everything 状态…</p>
+        <button class="primary" id="btnEverythingRecheck">重新检测 Everything</button>
+        <p class="hint">快捷键 Ctrl+Shift+E 打开全电脑搜索（也可在命令面板里找）。它调用 voidtools Everything 官方接口秒搜全盘文件名；Everything 装好后默认后台服务常驻、开机自启，不用手动开启。未安装时点重新检测会给出官方下载链接。</p>
         <label>设置 JSON（高级）</label>
         <textarea id="setJson" class="mono" rows="7" spellcheck="false"></textarea>
         <button class="primary" id="btnApplyJson">应用 JSON</button>
@@ -162,7 +167,22 @@
     <p>选择一个磁盘位置或文件夹作为知识库：可以新建一个文件夹，也可以选已有文件夹。笔记就是里面的 .md 文件，图片附件存 assets 文件夹，正文只写相对路径，整库搬走不断链，数据永远在你自己手里。</p>
     <div class="row"><input id="setupPath" class="mono" placeholder="尚未选择位置" readonly><button id="btnSetupPick" class="primary">选择磁盘 / 文件夹…</button></div>
     <p class="hint" id="setupHint">建议放在 D 盘等数据盘，例如 D:\知识库；已有 Obsidian 库也可以直接选它。</p>
-    <button id="btnSetupDone" class="primary big" disabled>就用这个位置，开始记录</button>
+    <button id="btnSetupDone" class="primary big" disabled>就用这个位置，下一步</button>
+  </div>
+  <div id="everythingCard" class="hidden">
+    <img src="icon.png" alt="知屿 IsleNote">
+    <h1>全电脑搜索</h1>
+    <p class="slogan">Ctrl+Shift+E，秒搜全盘文件，拖进来就是附件。</p>
+    <h2>检测 Everything</h2>
+    <p>知屿的全电脑搜索调用 voidtools Everything 的官方接口，在知屿里直接搜全盘文件名，结果可拖到文件夹树或编辑区导入。Everything 是免费工具，装好后默认后台服务常驻、开机自启，不用每次手动开启。</p>
+    <p id="setupEverythingStatus" class="hint" style="padding:12px 0">正在检测 Everything 是否已安装、服务是否运行…</p>
+    <div class="row" style="display:flex;gap:10px;justify-content:center">
+      <button id="btnSetupEverythingRecheck" class="primary">重新检测</button>
+      <button id="btnSetupEverythingDownload" class="primary hidden">打开 Everything 官方下载页</button>
+    </div>
+    <label class="check" style="display:flex;gap:8px;align-items:center;justify-content:center;margin:14px 0;color:#46534c"><input type="checkbox" id="setupEverythingEnable" checked> 启用全电脑搜索（之后可在设置里开关）</label>
+    <button id="btnSetupEverythingDone" class="primary big">完成，开始记录</button>
+    <p class="hint" style="text-align:center"><a href="#" id="btnSetupEverythingSkip">跳过这一步</a>（跳过不影响记笔记，之后在设置里也能开）</p>
   </div>
   <div id="animStage" class="hidden" title="点击跳过">
     <svg id="animSvg" viewBox="0 0 640 420">

@@ -7,7 +7,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 
 const settings = Object.assign({
   vault: "", assets: "assets", naming: "date", theme: "dark",
-  fontSize: 14, colorIcons: true, minimap: true
+  fontSize: 14, colorIcons: true, minimap: true, everythingEnabled: true
 }, JSON.parse(localStorage.getItem("islenote-settings") || "{}"));
 function saveSettings() { localStorage.setItem("islenote-settings", JSON.stringify(settings)); syncSettingsUI(); }
 
@@ -691,27 +691,58 @@ function fmtSize(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i ? n.toFixed(1) : n) + " " + u[i];
 }
+function everythingStatusText(s) {
+  if (s.running) {
+    return "✓ Everything 已安装且服务正在运行" + (s.es_path ? "（经 es.exe 调用）" : "（经官方 IPC 调用）") + "，Ctrl+Shift+E 即可秒搜全盘。";
+  }
+  if (s.everything_path || s.es_path) {
+    return "已检测到 Everything 已安装，但服务没有在运行；搜索时知屿会自动尝试拉起它。Everything 默认后台服务常驻、开机自启，一般不用手动开启。";
+  }
+  return "未检测到 Everything。全电脑搜索需要先安装 voidtools Everything（免费），装好后默认后台服务常驻、开机自启，不用手动开启。";
+}
+async function fetchEverythingStatus() {
+  return invoke("everything_status");
+}
 async function refreshEverythingStatus() {
   const el = $("#everythingStatus");
+  const setEl = $("#setEverythingStatus");
+  if (!settings.everythingEnabled) {
+    const txt = "全电脑搜索已在设置中关闭，打开开关后可用 Ctrl+Shift+E。知识库内搜索（Ctrl+Shift+F）不受影响。";
+    if (el) el.textContent = txt;
+    if (setEl) setEl.textContent = txt;
+    return null;
+  }
   try {
-    const s = await invoke("everything_status");
-    if (s.running) {
-      el.textContent = "Everything 正在运行" + (s.es_path ? "（经 es.exe 调用）" : "（经官方 IPC 调用）") + "，输入关键词秒搜全盘。";
-    } else if (s.everything_path || s.es_path) {
-      el.textContent = "已检测到 Everything，但它没有在运行；搜索时会自动尝试拉起它。";
-    } else {
-      el.innerHTML = `没有检测到 Everything。全电脑搜索需要先安装 voidtools Everything（免费）：<a href="#" id="evDownload">打开官方下载页</a>，装好运行后回来搜。知识库内搜索（Ctrl+Shift+F）不受影响。`;
-      const a = $("#evDownload");
-      if (a) a.onclick = async (e) => {
-        e.preventDefault();
-        try { await T.opener.openUrl(EVERYTHING_DOWNLOAD); } catch (err) { window.open(EVERYTHING_DOWNLOAD, "_blank"); }
-      };
+    const s = await fetchEverythingStatus();
+    const txt = everythingStatusText(s);
+    if (setEl) setEl.textContent = txt + (s.everything_path ? " 安装位置：" + s.everything_path : "");
+    if (el) {
+      if (!s.running && !s.everything_path && !s.es_path) {
+        el.innerHTML = `没有检测到 Everything。全电脑搜索需要先安装 voidtools Everything（免费，装好默认后台服务常驻）：<a href="#" id="evDownload">打开官方下载页</a>，装好后回来搜。知识库内搜索（Ctrl+Shift+F）不受影响。`;
+        const a = $("#evDownload");
+        if (a) a.onclick = async (e) => {
+          e.preventDefault();
+          try { await T.opener.openUrl(EVERYTHING_DOWNLOAD); } catch (err) { window.open(EVERYTHING_DOWNLOAD, "_blank"); }
+        };
+      } else {
+        el.textContent = txt + " 输入关键词秒搜全盘。";
+      }
     }
-  } catch (e) { el.textContent = "Everything 状态检测失败：" + e; }
+    return s;
+  } catch (e) {
+    if (el) el.textContent = "Everything 状态检测失败：" + e;
+    if (setEl) setEl.textContent = "Everything 状态检测失败：" + e;
+    return null;
+  }
 }
 async function doEverythingSearch() {
   const q = $("#everythingInput").value.trim();
   const box = $("#everythingResults");
+  if (!settings.everythingEnabled) {
+    box.innerHTML = '<p class="hint">全电脑搜索已关闭，在设置里打开开关后可用。</p>';
+    refreshEverythingStatus();
+    return;
+  }
   if (!q) { box.innerHTML = ""; return; }
   box.innerHTML = '<p class="hint">正在搜全盘…</p>';
   try {
@@ -839,6 +870,7 @@ function switchView(name) {
   if (name === "graph") renderGraph();
   if (name === "search") $("#searchInput").focus();
   if (name === "everything") { refreshEverythingStatus(); $("#everythingInput").focus(); }
+  if (name === "settings") refreshEverythingStatus();
 }
 function syncSettingsUI() {
   $("#setVault").value = settings.vault || "";
@@ -848,6 +880,7 @@ function syncSettingsUI() {
   $("#setFont").value = settings.fontSize;
   $("#setColorIcons").checked = settings.colorIcons;
   $("#setMinimap").checked = settings.minimap;
+  $("#setEverything").checked = settings.everythingEnabled !== false;
   $("#setJson").value = JSON.stringify(settings, null, 2);
 }
 
@@ -856,6 +889,7 @@ let animTimer = null;
 function playBirdAnimation(done) {
   const fr = $("#firstRun"), stage = $("#animStage");
   $("#setupCard").classList.add("hidden");
+  $("#everythingCard").classList.add("hidden");
   stage.classList.remove("hidden");
   fr.classList.remove("hidden");
   // restart CSS animations
@@ -892,14 +926,45 @@ async function firstRunSetup() {
   $("#btnSetupDone").onclick = async () => {
     if (!chosen) return;
     settings.vault = chosen;
-    settings.firstRunDone = true;
     saveSettings();
     try {
       await invoke("create_dir", { path: joinPath(chosen, settings.assets) });
       await loadTree();
       if (!flatFiles.some(f => /\.md$/i.test(f.name))) await seedVault();
     } catch (e) { toast("初始化知识库失败：" + e); }
-    playBirdAnimation(() => toast("欢迎来到知屿，知识库：" + chosen));
+    // 第二步：全电脑搜索（Everything）检测，可跳过
+    $("#setupCard").classList.add("hidden");
+    $("#everythingCard").classList.remove("hidden");
+    const finishSetup = () => {
+      settings.firstRunDone = true;
+      saveSettings();
+      $("#everythingCard").classList.add("hidden");
+      playBirdAnimation(() => toast("欢迎来到知屿，知识库：" + chosen));
+    };
+    const detect = async () => {
+      const el = $("#setupEverythingStatus");
+      el.textContent = "正在检测 Everything 是否已安装、服务是否运行…";
+      try {
+        const s = await fetchEverythingStatus();
+        el.textContent = everythingStatusText(s) +
+          (s.everything_path ? " 安装位置：" + s.everything_path : "");
+        $("#btnSetupEverythingDownload").classList.toggle("hidden", !!(s.running || s.everything_path || s.es_path));
+      } catch (e) {
+        el.textContent = "检测失败：" + e + "。可以先跳过，之后在设置里重新检测。";
+        $("#btnSetupEverythingDownload").classList.remove("hidden");
+      }
+    };
+    $("#setupEverythingEnable").checked = settings.everythingEnabled !== false;
+    $("#btnSetupEverythingRecheck").onclick = detect;
+    $("#btnSetupEverythingDownload").onclick = async () => {
+      try { await T.opener.openUrl(EVERYTHING_DOWNLOAD); } catch (e) { window.open(EVERYTHING_DOWNLOAD, "_blank"); }
+    };
+    $("#btnSetupEverythingDone").onclick = () => {
+      settings.everythingEnabled = $("#setupEverythingEnable").checked;
+      finishSetup();
+    };
+    $("#btnSetupEverythingSkip").onclick = (e) => { e.preventDefault(); finishSetup(); };
+    detect();
   };
 }
 
@@ -1069,6 +1134,23 @@ function bindEvents() {
   $("#setFont").onchange = (e) => { settings.fontSize = Math.min(22, Math.max(12, +e.target.value || 14)); saveSettings(); applyTheme(); };
   $("#setColorIcons").onchange = (e) => { settings.colorIcons = e.target.checked; saveSettings(); renderTree(); };
   $("#setMinimap").onchange = (e) => { settings.minimap = e.target.checked; saveSettings(); applyTheme(); };
+  $("#setEverything").onchange = (e) => {
+    settings.everythingEnabled = e.target.checked; saveSettings(); refreshEverythingStatus();
+    toast(settings.everythingEnabled ? "全电脑搜索已启用，Ctrl+Shift+E 打开" : "全电脑搜索已关闭");
+  };
+  $("#btnEverythingRecheck").onclick = async () => {
+    $("#setEverythingStatus").textContent = "正在重新检测 Everything…";
+    const s = await refreshEverythingStatus();
+    if (s && !s.running && !s.everything_path && !s.es_path) {
+      $("#setEverythingStatus").innerHTML =
+        `未检测到 Everything，请先安装（免费，装好默认后台服务常驻）：<a href="#" id="evDownloadSet">打开官方下载页</a>`;
+      const a = $("#evDownloadSet");
+      if (a) a.onclick = async (e) => {
+        e.preventDefault();
+        try { await T.opener.openUrl(EVERYTHING_DOWNLOAD); } catch (err) { window.open(EVERYTHING_DOWNLOAD, "_blank"); }
+      };
+    }
+  };
   $("#btnApplyJson").onclick = () => {
     try {
       Object.assign(settings, JSON.parse($("#setJson").value));
