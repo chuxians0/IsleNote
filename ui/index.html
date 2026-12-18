@@ -102,7 +102,7 @@
         <div style="text-align:center;padding:18px 16px">
           <img src="icon.png" alt="知屿 IsleNote" style="width:96px;height:96px;border-radius:22px">
           <div style="font-size:20px;font-weight:800;color:var(--bright);margin-top:12px">知屿 IsleNote</div>
-          <div class="mono" style="color:var(--dim);margin-top:4px">版本 v0.3.0</div>
+          <div class="mono" style="color:var(--dim);margin-top:4px">版本 v0.3.1</div>
           <p class="hint" style="margin-top:14px">每篇笔记是一座岛，双链是岛之间的桥。<br>本地优先的个人文档笔记程序：笔记是本地 .md 文件，图片附件相对路径，整库搬走不断链。</p>
         </div>
         <div style="padding:0 16px;line-height:2;font-size:13px">
@@ -192,7 +192,7 @@
       <button id="btnSetupEverythingRecheck" class="primary">重新检测</button>
       <button id="btnSetupEverythingDownload" class="primary hidden">打开 Everything 官方下载页</button>
     </div>
-    <label class="check" style="display:flex;gap:8px;align-items:center;justify-content:center;margin:14px 0;color:#46534c"><input type="checkbox" id="setupEverythingEnable" checked> 启用全电脑搜索（之后可在设置里开关）</label>
+    <label class="check" style="display:flex;gap:8px;align-items:center;justify-content:center;margin:14px 0;color:var(--text)"><input type="checkbox" id="setupEverythingEnable" checked> 启用全电脑搜索（之后可在设置里开关）</label>
     <button id="btnSetupEverythingDone" class="primary big">完成，开始记录</button>
     <p class="hint" style="text-align:center"><a href="#" id="btnSetupEverythingSkip">跳过这一步</a>（跳过不影响记笔记，之后在设置里也能开）</p>
   </div>
@@ -219,6 +219,18 @@
     </svg>
     <div id="animText">知识库安顿好了，开始记录吧</div>
     <div class="hint">点击任意处跳过</div>
+  </div>
+</div>
+<div id="appDialog" class="hidden" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+  <div id="dialogCard">
+    <div id="dialogTitle"></div>
+    <p id="dialogMessage" class="hidden"></p>
+    <label id="dialogLabel" for="dialogInput" class="hidden"></label>
+    <input id="dialogInput" class="hidden" autocomplete="off" spellcheck="false">
+    <div id="dialogActions">
+      <button id="dialogCancel" type="button">取消</button>
+      <button id="dialogOk" type="button">确定</button>
+    </div>
   </div>
 </div>
 <div id="palette" class="hidden"><input id="paletteInput" placeholder=""><div id="paletteList"></div></div>
