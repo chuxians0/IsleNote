@@ -51,9 +51,21 @@
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       }
-    }
+    },
+    "createUpdaterArtifacts": true
   },
   "identifier": "com.chuxians.islenote",
   "productName": "IsleNote",
-  "version": "0.3.2"
+  "version": "0.3.2",
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU2OUM1NDhGOTQzMkNFOTEKUldTUnpqS1VqMVNjVnZUcnhNdkYxeVVESy9EUnJ6Q0pNQldJdDF1NzVGN0hHbXZKaE5PL0ZBQSsK",
+      "endpoints": [
+        "https://github.com/chuxians0/IsleNote/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
 }
