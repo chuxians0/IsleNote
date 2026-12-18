@@ -38,6 +38,9 @@ jobs:
         run: echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
       - run: npm install
       - run: npx tauri build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
       - name: Prepare release notes and checksum
         shell: bash
         run: |
@@ -53,6 +56,9 @@ jobs:
             echo "### 本版更新（v0.3.2 预装空白）"
             echo "- 预装空白：选空文件夹作知识库时什么都不生成，不预装分类文件夹与示例笔记，连 assets 也不提前建（插入图片/附件时按需生成）。"
             echo "- 主界面空状态引导：新建笔记/新建文件夹按钮与快捷键提示。"
+            echo "- 取消 Git 同步入口：活动栏/命令面板不再显示 Git 面板，不再出现 git 报错；带登录/创建仓库入口的完整同步后续版本再做。"
+            echo "- 关于页「检查更新」改为应用内自动更新：检查新版、看更新说明、下载进度、自动安装重启。注意：旧版没有自动更新，需手动装一次本版，之后才能自动更新。"
+            echo "- 关闭窗口时弹窗询问退出还是最小化到后台（系统托盘幼鸟图标，点图标打开、右键退出）；设置里可改默认行为。"
             echo "- 首次向导可选勾选「生成示例分类与笔记」，默认不勾；已有知识库内容不受影响。Everything 搜索与拖拽、幼鸟图标保持不变。"
             echo
             echo "### 首次启动"
@@ -69,6 +75,18 @@ jobs:
             echo "- 文件：\`$(basename "$exe")\`"
             echo "- SHA-256：\`$sha\`"
           } > release-notes.md
+          sig_file="${exe}.sig"
+          if [ ! -f "$sig_file" ]; then echo "::error::缺少更新签名文件 $sig_file"; exit 1; fi
+          node -e '
+            const fs=require("fs");
+            const version=process.env.VERSION;
+            const exe=process.env.EXE_PATH.split("/").pop();
+            const signature=fs.readFileSync(process.env.EXE_PATH+".sig","utf8").trim();
+            const notes=fs.readFileSync("release-notes.md","utf8");
+            const latest={version,notes,pub_date:new Date().toISOString(),platforms:{"windows-x86_64":{signature,url:`https://github.com/chuxians0/IsleNote/releases/download/v${version}/${exe}`}}};
+            fs.writeFileSync("latest.json",JSON.stringify(latest,null,2));
+            console.log(JSON.stringify(latest,null,2));
+          '
           cat release-notes.md
       - name: Upload artifact (manual run)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -83,5 +101,8 @@ jobs:
         with:
           name: 知屿 IsleNote v${{ env.VERSION }}
           body_path: release-notes.md
-          files: src-tauri/target/release/bundle/nsis/*.exe
+          files: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sig
+            latest.json
           fail_on_unmatched_files: true
