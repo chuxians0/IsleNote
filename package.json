@@ -1,0 +1,1 @@
+{"description":"知屿 IsleNote - 本地优先的个人文档笔记程序","devDependencies":{"@tauri-apps/cli":"^2"},"name":"islenote","private":true,"scripts":{"build":"tauri build","tauri":"tauri"},"version":"0.1.0"}
