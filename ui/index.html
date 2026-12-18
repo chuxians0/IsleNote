@@ -102,7 +102,7 @@
         <div style="text-align:center;padding:18px 16px">
           <img src="icon.png" alt="知屿 IsleNote" style="width:96px;height:96px;border-radius:22px">
           <div style="font-size:20px;font-weight:800;color:var(--bright);margin-top:12px">知屿 IsleNote</div>
-          <div class="mono" style="color:var(--dim);margin-top:4px">版本 v0.3.1</div>
+          <div class="mono" style="color:var(--dim);margin-top:4px">版本 v0.3.2</div>
           <p class="hint" style="margin-top:14px">每篇笔记是一座岛，双链是岛之间的桥。<br>本地优先的个人文档笔记程序：笔记是本地 .md 文件，图片附件相对路径，整库搬走不断链。</p>
         </div>
         <div style="padding:0 16px;line-height:2;font-size:13px">
@@ -134,6 +134,16 @@
         <p>先选择一个本地文件夹作为知识库：笔记就是里面的 .md 文件，图片附件存 assets 文件夹，正文只写相对路径，整库搬走不断链。</p>
         <button class="primary big" id="btnWelcomePick">选择知识库文件夹</button>
         <p class="hint">快捷键：Ctrl+P 快速打开 · Ctrl+Shift+P 命令面板 · Ctrl+Shift+F 全局搜索 · Ctrl+Shift+E 全电脑搜索 · Ctrl+S 保存</p>
+      </div>
+      <div id="emptyState" class="hidden">
+        <img src="icon.png" alt="">
+        <h1>知识库是空的</h1>
+        <p>这里什么都还没预装，文件夹和笔记都由你自己建。新建第一篇笔记，或者先建一个文件夹分类。</p>
+        <div class="emptyBtns">
+          <button class="primary big" id="btnEmptyNewNote">＋ 新建笔记</button>
+          <button class="big ghost" id="btnEmptyNewFolder">＋ 新建文件夹</button>
+        </div>
+        <p class="hint">快捷键：Ctrl+P 快速打开 · Ctrl+Shift+P 命令面板 · Ctrl+Shift+F 全局搜索 · Ctrl+Shift+E 全电脑搜索</p>
       </div>
       <div id="editWrap" class="hidden">
         <div id="sourcePane">
@@ -178,6 +188,7 @@
     <div class="row"><input id="setupPath" class="mono" placeholder="尚未选择位置" readonly><button id="btnSetupPick" class="primary">选择磁盘 / 文件夹…</button></div>
     <div class="featChips"><span>本地 .md 文件</span><span>图片相对路径</span><span>整库搬走不断链</span></div>
     <p class="hint" id="setupHint">建议放在 D 盘等数据盘，例如 D:\知识库；已有 Obsidian 库也可以直接选它。</p>
+    <label class="check" style="display:flex;gap:8px;align-items:center;justify-content:center;margin:14px 0;color:var(--text)"><input type="checkbox" id="setupSeed"> 生成示例分类与笔记（默认不生成，知识库保持空白）</label>
     <button id="btnSetupDone" class="primary big" disabled>就用这个位置，下一步</button>
   </div>
   <div id="everythingCard" class="setupCard hidden">
