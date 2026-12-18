@@ -1,3 +1,5 @@
+mod everything;
+
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
 use std::fs;
@@ -224,6 +226,27 @@ fn git_sync(root: String, message: String) -> Result<String, String> {
     Ok(log)
 }
 
+#[tauri::command]
+fn everything_status() -> everything::EverythingStatus {
+    everything::status()
+}
+
+#[tauri::command]
+async fn everything_search(
+    query: String,
+    max: Option<u32>,
+) -> Result<everything::EverythingResult, String> {
+    // es.exe / IPC 可能阻塞，放阻塞线程池，避免卡界面
+    tauri::async_runtime::spawn_blocking(move || everything::search(&query, max.unwrap_or(200)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn copy_file_unique(src: String, dest: String) -> Result<String, String> {
+    everything::copy_file_unique(&src, &dest)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -240,7 +263,10 @@ pub fn run() {
             path_exists,
             search_all,
             git_status,
-            git_sync
+            git_sync,
+            everything_status,
+            everything_search,
+            copy_file_unique
         ])
         .run(tauri::generate_context!())
         .expect("error while running IsleNote");

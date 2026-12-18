@@ -150,6 +150,21 @@ function renderTree() {
           renderTree();
         };
         row.oncontextmenu = (ev) => { ev.preventDefault(); folderMenu(ev, e); };
+        row.addEventListener("dragover", (ev) => {
+          if (!draggingEverything) return;
+          ev.preventDefault(); ev.dataTransfer.dropEffect = "copy";
+          $$(".trow.dropTarget").forEach(x => { if (x !== row) x.classList.remove("dropTarget"); });
+          row.classList.add("dropTarget");
+        });
+        row.addEventListener("dragleave", () => row.classList.remove("dropTarget"));
+        row.addEventListener("drop", (ev) => {
+          const item = draggedEverythingItem(ev);
+          clearDropTargets();
+          if (!item) return;
+          ev.preventDefault(); ev.stopPropagation();
+          draggingEverything = null;
+          dropEverythingOnFolder(item, e.rel);
+        });
         box.appendChild(row);
         if (open) render(e.children, depth + 1);
       } else {
@@ -593,6 +608,7 @@ const COMMANDS = [
   ["插入图片", () => pickAsset(true)],
   ["添加附件", () => pickAsset(false)],
   ["全局搜索", () => switchView("search")],
+  ["全电脑搜索（Everything）", () => switchView("everything")],
   ["Git 查看改动", () => { switchView("git"); gitStatus(); }],
   ["Git 提交并同步", () => { switchView("git"); gitSync(); }],
   ["打开设置", () => switchView("settings")],
@@ -666,14 +682,163 @@ async function gitSync() {
   } catch (e) { $("#gitOut").textContent = "Git 同步失败：\n" + e; }
 }
 
+/* ---------- 全电脑搜索（Everything） ---------- */
+let draggingEverything = null; // {name,path,dir,is_dir,size,modified_ms}
+const EVERYTHING_DOWNLOAD = "https://www.voidtools.com/downloads/";
+function fmtSize(n) {
+  if (!n) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n) + " " + u[i];
+}
+async function refreshEverythingStatus() {
+  const el = $("#everythingStatus");
+  try {
+    const s = await invoke("everything_status");
+    if (s.running) {
+      el.textContent = "Everything 正在运行" + (s.es_path ? "（经 es.exe 调用）" : "（经官方 IPC 调用）") + "，输入关键词秒搜全盘。";
+    } else if (s.everything_path || s.es_path) {
+      el.textContent = "已检测到 Everything，但它没有在运行；搜索时会自动尝试拉起它。";
+    } else {
+      el.innerHTML = `没有检测到 Everything。全电脑搜索需要先安装 voidtools Everything（免费）：<a href="#" id="evDownload">打开官方下载页</a>，装好运行后回来搜。知识库内搜索（Ctrl+Shift+F）不受影响。`;
+      const a = $("#evDownload");
+      if (a) a.onclick = async (e) => {
+        e.preventDefault();
+        try { await T.opener.openUrl(EVERYTHING_DOWNLOAD); } catch (err) { window.open(EVERYTHING_DOWNLOAD, "_blank"); }
+      };
+    }
+  } catch (e) { el.textContent = "Everything 状态检测失败：" + e; }
+}
+async function doEverythingSearch() {
+  const q = $("#everythingInput").value.trim();
+  const box = $("#everythingResults");
+  if (!q) { box.innerHTML = ""; return; }
+  box.innerHTML = '<p class="hint">正在搜全盘…</p>';
+  try {
+    const r = await invoke("everything_search", { query: q, max: 200 });
+    refreshEverythingStatus();
+    if (!r.items.length) { box.innerHTML = '<p class="hint">没有找到匹配的文件</p>'; return; }
+    box.innerHTML = `<p class="hint">共 ${r.items.length} 条（${r.method === "es" ? "es.exe" : "IPC"}），可拖到文件夹树或编辑区</p>`;
+    for (const item of r.items) box.appendChild(everythingRow(item));
+  } catch (e) {
+    const msg = "" + e;
+    if (msg.startsWith("NOT_INSTALLED:")) {
+      box.innerHTML = `<p class="hint">${esc(msg.slice(14))}</p><p class="hint"><a href="#" id="evDownload2">打开 Everything 官方下载页</a></p>`;
+      const a = $("#evDownload2");
+      if (a) a.onclick = async (ev) => {
+        ev.preventDefault();
+        try { await T.opener.openUrl(EVERYTHING_DOWNLOAD); } catch (err) { window.open(EVERYTHING_DOWNLOAD, "_blank"); }
+      };
+    } else if (msg.startsWith("NOT_RUNNING:")) {
+      box.innerHTML = `<p class="hint">${esc(msg.slice(12))}</p>`;
+    } else {
+      box.innerHTML = `<p class="hint">搜索失败：${esc(msg)}</p>`;
+    }
+    refreshEverythingStatus();
+  }
+}
+function everythingRow(item) {
+  const b = item.is_dir ? { label: "DIR", color: "#b45309" } : badgeFor(item.name);
+  const d = document.createElement("div");
+  d.className = "evhit";
+  d.draggable = true;
+  d.title = "拖到左侧文件夹树任意文件夹，或拖到编辑区插入引用";
+  const date = item.modified_ms ? new Date(item.modified_ms).toLocaleString() : "";
+  d.innerHTML =
+    `<div class="evname"><span class="badge" style="background:${settings.colorIcons ? b.color : "#6e6e6e"}">${b.label}</span><span>${esc(item.name)}</span></div>` +
+    `<div class="evpath">${esc(item.path)}</div>` +
+    `<div class="evmeta">${item.is_dir ? "文件夹" : fmtSize(item.size)}${date ? " · " + date : ""}</div>` +
+    `<div class="evbtns"><button data-act="open">打开</button><button data-act="reveal">所在文件夹</button>` +
+    (item.is_dir ? "" : `<button data-act="import">导入当前笔记</button>`) + `</div>`;
+  d.addEventListener("dragstart", (e) => {
+    draggingEverything = item;
+    e.dataTransfer.effectAllowed = "copy";
+    try {
+      e.dataTransfer.setData("application/x-islenote-everything", JSON.stringify(item));
+      e.dataTransfer.setData("text/plain", item.path);
+    } catch (err) {}
+  });
+  d.addEventListener("dragend", () => { draggingEverything = null; clearDropTargets(); });
+  d.querySelectorAll("button").forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
+    const act = btn.dataset.act;
+    try {
+      if (act === "open") await T.opener.openPath(item.path);
+      else if (act === "reveal") await T.opener.revealItemInDir(item.path);
+      else if (act === "import") await importEverythingToNote(item);
+    } catch (err) { toast("操作失败：" + err); }
+  });
+  d.ondblclick = async () => { try { await T.opener.openPath(item.path); } catch (err) { toast("" + err); } };
+  return d;
+}
+const isAttachmentName = (name) => !/\.(md|markdown|txt)$/i.test(name);
+async function importEverythingFile(item, targetDirRel) {
+  // 返回知识库内相对路径；附件统一进 assets，md/txt 进目标文件夹
+  if (!settings.vault) { toast("先打开知识库再导入"); return null; }
+  if (item.is_dir) { toast("文件夹不能直接导入，请拖里面的文件"); return null; }
+  const destRel = isAttachmentName(item.name)
+    ? settings.assets + "/" + item.name
+    : (targetDirRel ? targetDirRel + "/" : "") + item.name;
+  const actual = await invoke("copy_file_unique", { src: item.path, dest: joinPath(settings.vault, destRel) });
+  await loadTree();
+  // 实际落盘路径转回相对路径（可能被加了 -1 后缀）
+  const vaultNorm = settings.vault.replace(/[\\/]+$/, "");
+  const rel = actual.startsWith(vaultNorm)
+    ? actual.slice(vaultNorm.length).replace(/^[\\/]+/, "").replace(/\\/g, "/")
+    : destRel;
+  return rel;
+}
+async function insertEverythingRef(item, targetDirRel) {
+  const t = cur();
+  const rel = await importEverythingFile(item, targetDirRel || "");
+  if (!rel) return;
+  if (t && /\.(md|markdown|txt)$/i.test(t.name)) {
+    const ref = relFromTo(dirOf(t.rel), rel);
+    const isImg = /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(item.name);
+    insertAtCursor((isImg ? `![${item.name.replace(/\.[^.]+$/, "")}](${ref})` : `[${item.name}](${ref})`) + "\n");
+    toast("已导入 " + rel + "，当前笔记引用相对路径 " + ref);
+  } else {
+    toast("已导入知识库：" + rel + "（打开一篇笔记后拖入可自动插入引用）");
+  }
+}
+async function importEverythingToNote(item) {
+  if (!cur()) return toast("先打开一篇笔记再导入，或把结果拖到左侧文件夹树");
+  try { await insertEverythingRef(item, dirOf(cur().rel)); }
+  catch (e) { toast("导入失败：" + e); }
+}
+async function dropEverythingOnFolder(item, folderRel) {
+  try {
+    if (isAttachmentName(item.name) && cur()) {
+      await insertEverythingRef(item, folderRel);
+    } else {
+      const rel = await importEverythingFile(item, folderRel);
+      if (rel) toast("已复制进知识库：" + rel);
+    }
+  } catch (e) { toast("拖入失败：" + e); }
+}
+function clearDropTargets() {
+  $$(".trow.dropTarget").forEach(x => x.classList.remove("dropTarget"));
+  $("#editorArea").classList.remove("dropTarget");
+}
+function draggedEverythingItem(e) {
+  if (draggingEverything) return draggingEverything;
+  try {
+    const raw = e.dataTransfer.getData("application/x-islenote-everything");
+    if (raw) return JSON.parse(raw);
+  } catch (err) {}
+  return null;
+}
+
 /* ---------- views / settings ---------- */
 function switchView(name) {
   $$(".act[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
-  for (const v of ["Files", "Search", "Graph", "Git", "Settings", "About"]) {
+  for (const v of ["Files", "Search", "Graph", "Git", "Settings", "About", "Everything"]) {
     $("#side" + v).classList.toggle("hidden", v.toLowerCase() !== name);
   }
+  $("#sidebar").classList.toggle("wide", name === "everything");
   if (name === "graph") renderGraph();
   if (name === "search") $("#searchInput").focus();
+  if (name === "everything") { refreshEverythingStatus(); $("#everythingInput").focus(); }
 }
 function syncSettingsUI() {
   $("#setVault").value = settings.vault || "";
@@ -813,11 +978,56 @@ function bindEvents() {
       insertAssetFile(named, true);
     }
   });
-  document.addEventListener("dragover", (e) => e.preventDefault());
-  document.addEventListener("drop", (e) => {
+  document.addEventListener("dragover", (e) => {
     e.preventDefault();
+    if (draggingEverything && e.target.closest && e.target.closest("#editorArea")) {
+      $("#editorArea").classList.add("dropTarget");
+    }
+  });
+  document.addEventListener("dragleave", (e) => {
+    if (e.target === document.documentElement) clearDropTargets();
+  });
+  document.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    const item = draggedEverythingItem(e);
+    const onTree = e.target.closest && e.target.closest("#tree");
+    clearDropTargets();
+    if (item) {
+      draggingEverything = null;
+      if (onTree) return; // 文件夹行自己的 drop 已处理；落在树空白处进根目录
+      try { await insertEverythingRef(item, cur() ? dirOf(cur().rel) : ""); }
+      catch (err) { toast("拖入失败：" + err); }
+      return;
+    }
     const file = e.dataTransfer.files && e.dataTransfer.files[0];
     if (file && cur()) insertAssetFile(file, file.type.startsWith("image/"));
+  });
+  // 拖拽全电脑搜索结果时，悬停「笔记」活动按钮自动切回文件夹树，方便拖进任意文件夹
+  let hoverSwitchTimer = null;
+  const filesAct = document.querySelector('.act[data-view="files"]');
+  if (filesAct) {
+    filesAct.addEventListener("dragover", (e) => {
+      if (!draggingEverything) return;
+      e.preventDefault();
+      if (!hoverSwitchTimer) {
+        hoverSwitchTimer = setTimeout(() => { hoverSwitchTimer = null; switchView("files"); }, 350);
+      }
+    });
+    filesAct.addEventListener("dragleave", () => { clearTimeout(hoverSwitchTimer); hoverSwitchTimer = null; });
+  }
+  // 文件夹树空白处放下 = 进知识库根目录（附件进 assets）
+  $("#tree").addEventListener("drop", (e) => {
+    const item = draggedEverythingItem(e);
+    if (!item || e.target.closest(".trow")) return;
+    e.preventDefault(); e.stopPropagation();
+    draggingEverything = null; clearDropTargets();
+    dropEverythingOnFolder(item, "");
+  });
+  $("#everythingInput").addEventListener("input", () => {
+    clearTimeout(window._evT); window._evT = setTimeout(doEverythingSearch, 250);
+  });
+  $("#everythingInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { clearTimeout(window._evT); doEverythingSearch(); }
   });
   $("#preview").addEventListener("click", (e) => {
     const wiki = e.target.closest("[data-wiki]");
@@ -847,6 +1057,7 @@ function bindEvents() {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.shiftKey && e.code === "KeyP") { e.preventDefault(); openPalette("command"); }
     else if (mod && e.shiftKey && e.code === "KeyF") { e.preventDefault(); switchView("search"); }
+    else if (mod && e.shiftKey && e.code === "KeyE") { e.preventDefault(); switchView("everything"); }
     else if (mod && e.code === "KeyP") { e.preventDefault(); openPalette("quick"); }
     else if (mod && e.code === "KeyS") { e.preventDefault(); saveCurrent(); }
     else if (e.key === "Escape") { closePalette(); document.body.classList.remove("zen"); }
@@ -874,7 +1085,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.1.1 启动");
+  log("知屿 IsleNote v0.2.0 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();

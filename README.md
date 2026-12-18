@@ -20,7 +20,9 @@
 - 正文图片一律相对路径引用（如 `![拓扑图](assets/20261218-001.png)`），绝不写绝对路径；整库搬到任何位置不断链。
 - 可用 Git 同步到自己的私有仓库，历史版本可回溯。
 
-## 功能（v0.1.1）
+## 功能（v0.2.0）
+
+- **全电脑搜索（Everything 式）**：Ctrl+Shift+E 或命令面板打开，调用 voidtools Everything 官方接口（优先 es.exe 命令行，没有 es.exe 时走官方 IPC）秒搜全盘文件名，结果在知屿内列表显示（名称/路径/大小/修改时间，文件类型徽章同色系）。可打开文件、打开所在文件夹、一键导入当前笔记；**搜索结果可直接拖拽**：拖到左侧文件夹树任意文件夹即复制进知识库（拖拽时高亮目标文件夹，图片/PDF 等附件进 `assets/`），拖到编辑区即导入并插入相对路径引用。未安装 Everything 时友好提示并给官方下载链接，知识库内搜索不受影响。Everything 语法（`ext:pdf`、`folder:`、`size:>10mb` 等）可直接用。
 
 - 多级文件夹树、标签页、面包屑、大纲；文件夹分类配色、文件类型徽章（MD/PDF/IMG/DOC/XLS/TXT/ZIP/PY 分色），子文件夹同色系。
 - Markdown / 纯文本 / 富文本三模式，分栏预览；`[[双链]]` 跳转与创建，标签，全文搜索。
@@ -44,6 +46,28 @@ npm install
 npm run tauri dev    # 本地开发（需 Rust 工具链）
 npm run build        # 打包
 ```
+
+## 卸载说明
+
+- 在 Windows「设置 → 应用 → 已安装的应用」里找到 **IsleNote** 点卸载（或运行安装目录里的卸载程序）。当前版本尚未代码签名，安装/卸载时如遇 SmartScreen 提示，点「更多信息 → 仍要运行」。
+- **卸载不会删除你的知识库**：知识库是你自己选的本地文件夹（`.md` 笔记 + `assets/` 附件），不在安装目录里，卸载后原样保留；不用了手动删那个文件夹即可。升级直接覆盖安装，知识库同样不受影响。
+- 程序自身的设置（知识库路径、主题、字号等）存在本机应用数据目录（`%LOCALAPPDATA%` 下的 `com.chuxians.islenote`）里，卸载后如仍残留、想彻底清理，手动删除该文件夹即可；删它不影响知识库里的任何笔记。
+
+## Code signing policy
+
+> **Status: draft — not yet applied.** This project plans to apply for free code signing through the SignPath Foundation program once it has built up a verifiable public reputation (users, releases, third-party references). It has **not applied yet and is not approved**; current release binaries are **unsigned**. This section is prepared in advance so the policy is public before any application, and will be updated when an application is submitted and decided.
+
+Planned statement upon approval: "Free code signing provided by SignPath.io, certificate by SignPath Foundation" ([SignPath.io](https://about.signpath.io) / [SignPath Foundation](https://signpath.org)).
+
+**Team roles** (single-maintainer project; one person currently holds all three roles):
+
+- **Authors**: [chuxians0](https://github.com/chuxians0) — trusted to modify the source code in this repository without additional review.
+- **Reviewers**: [chuxians0](https://github.com/chuxians0) — reviews every change proposed by people who are not committers (pull requests).
+- **Approvers**: [chuxians0](https://github.com/chuxians0) — approves each signing request and decides whether a release may be code signed.
+
+All team members are required to use multi-factor authentication for both GitHub and SignPath access. Release binaries are built from this repository's source code by GitHub Actions (`.github/workflows/release.yml`, Tauri 2 + NSIS installer); signing, once approved, will only cover this project's own installer built that way.
+
+**Privacy policy**: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. IsleNote is local-first: notes and attachments live only in the knowledge-base folder the user chooses, settings stay on the local machine, and there is no telemetry, no account and no cloud sync built in. Network access happens only when the user explicitly asks for it — clicking "check for updates" / repository links opens GitHub in the browser, and the optional Git sync talks only to the remote the user configured for their own knowledge-base repository.
 
 ## 许可证
 
