@@ -4,18 +4,24 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>知屿 IsleNote</title>
+<link rel="stylesheet" href="fonts/misans/misans.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app">
-  <div id="titlebar">
+  <div id="titlebar" data-tauri-drag-region>
+    <img id="titleIcon" src="icon.png" alt="" data-tauri-drag-region>
     <span class="menu" data-cmd="newNote">文件</span>
     <span class="menu" data-cmd="palette">编辑</span>
     <span class="menu" data-cmd="toggleTheme">视图</span>
     <span class="menu" data-cmd="quickOpen">笔记</span>
     <span class="menu" data-cmd="about">帮助</span>
-    <div id="titleCenter">知屿 IsleNote</div>
-    <div id="winBtns"><span id="btnMin">—</span><span id="btnMax">□</span><span id="btnClose">×</span></div>
+    <div id="titleCenter" data-tauri-drag-region title="Ctrl+P 快速打开笔记"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><span id="titleCenterText">知屿 IsleNote</span></div>
+    <div id="winBtns">
+      <button id="btnMin" title="最小化" aria-label="最小化"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+      <button id="btnMax" title="最大化" aria-label="最大化"><svg viewBox="0 0 12 12"><rect id="maxRect" x="2.5" y="2.5" width="7" height="7" rx="1"/><path id="restorePath" class="hidden" d="M4 4V2.5h5.5V8H8M2.5 4H8v5.5H2.5z"/></svg></button>
+      <button id="btnClose" title="关闭" aria-label="关闭"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+    </div>
   </div>
   <div id="main">
     <div id="activity">
@@ -74,7 +80,10 @@
         <select id="setNaming"><option value="date">日期+序号（20261218-001.png）</option><option value="original">原文件名</option></select>
         <label>主题</label>
         <select id="setTheme"><option value="dark">暗色</option><option value="light">亮色</option><option value="system">跟随系统</option></select>
-        <label>编辑器字号</label><input id="setFont" type="number" min="12" max="22">
+        <label>界面字体大小（侧边栏 / 菜单）<span class="fontVal" id="uiFontVal"></span></label>
+        <input id="setUiFont" type="range" min="13" max="19" step="0.5">
+        <label>编辑器字号<span class="fontVal" id="fontVal"></span></label>
+        <input id="setFont" type="range" min="13" max="22" step="0.5">
         <label class="check"><input type="checkbox" id="setColorIcons"> 彩色文件/文件夹图标</label>
         <label class="check"><input type="checkbox" id="setMinimap"> 显示小地图</label>
         <label>全电脑搜索（Everything）</label>
@@ -93,7 +102,7 @@
         <div style="text-align:center;padding:18px 16px">
           <img src="icon.png" alt="知屿 IsleNote" style="width:96px;height:96px;border-radius:22px">
           <div style="font-size:20px;font-weight:800;color:var(--bright);margin-top:12px">知屿 IsleNote</div>
-          <div class="mono" style="color:var(--dim);margin-top:4px">版本 v0.2.0</div>
+          <div class="mono" style="color:var(--dim);margin-top:4px">版本 v0.3.0</div>
           <p class="hint" style="margin-top:14px">每篇笔记是一座岛，双链是岛之间的桥。<br>本地优先的个人文档笔记程序：笔记是本地 .md 文件，图片附件相对路径，整库搬走不断链。</p>
         </div>
         <div style="padding:0 16px;line-height:2;font-size:13px">
@@ -159,17 +168,20 @@
   </div>
 </div>
 <div id="firstRun" class="hidden">
-  <div id="setupCard">
+  <div id="setupCard" class="setupCard">
+    <div class="steps"><span class="step on"><i>1</i>知识库位置</span><span class="stepLine"></span><span class="step"><i>2</i>全电脑搜索</span><span class="stepLine"></span><span class="step"><i>3</i>开始记录</span></div>
     <img src="icon.png" alt="知屿 IsleNote">
     <h1>知屿 IsleNote</h1>
     <p class="slogan">每篇笔记是一座岛，双链是岛之间的桥。</p>
     <h2>先设置知识库文档位置</h2>
     <p>选择一个磁盘位置或文件夹作为知识库：可以新建一个文件夹，也可以选已有文件夹。笔记就是里面的 .md 文件，图片附件存 assets 文件夹，正文只写相对路径，整库搬走不断链，数据永远在你自己手里。</p>
     <div class="row"><input id="setupPath" class="mono" placeholder="尚未选择位置" readonly><button id="btnSetupPick" class="primary">选择磁盘 / 文件夹…</button></div>
+    <div class="featChips"><span>本地 .md 文件</span><span>图片相对路径</span><span>整库搬走不断链</span></div>
     <p class="hint" id="setupHint">建议放在 D 盘等数据盘，例如 D:\知识库；已有 Obsidian 库也可以直接选它。</p>
     <button id="btnSetupDone" class="primary big" disabled>就用这个位置，下一步</button>
   </div>
-  <div id="everythingCard" class="hidden">
+  <div id="everythingCard" class="setupCard hidden">
+    <div class="steps"><span class="step done"><i>✓</i>知识库位置</span><span class="stepLine on"></span><span class="step on"><i>2</i>全电脑搜索</span><span class="stepLine"></span><span class="step"><i>3</i>开始记录</span></div>
     <img src="icon.png" alt="知屿 IsleNote">
     <h1>全电脑搜索</h1>
     <p class="slogan">Ctrl+Shift+E，秒搜全盘文件，拖进来就是附件。</p>

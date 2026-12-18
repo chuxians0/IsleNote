@@ -16,7 +16,10 @@
         "minHeight": 640,
         "minWidth": 1000,
         "title": "知屿 IsleNote",
-        "width": 1440
+        "width": 1440,
+        "decorations": false,
+        "shadow": true,
+        "center": true
       }
     ],
     "withGlobalTauri": true
@@ -52,5 +55,5 @@
   },
   "identifier": "com.chuxians.islenote",
   "productName": "IsleNote",
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

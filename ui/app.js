@@ -7,8 +7,9 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 
 const settings = Object.assign({
   vault: "", assets: "assets", naming: "date", theme: "dark",
-  fontSize: 14, colorIcons: true, minimap: true, everythingEnabled: true
+  fontSize: 15, uiFontSize: 15, colorIcons: true, minimap: true, everythingEnabled: true
 }, JSON.parse(localStorage.getItem("islenote-settings") || "{}"));
+if (!settings._fontV3) { settings.uiFontSize = Math.max(15, settings.uiFontSize || 15); settings.fontSize = Math.max(15, settings.fontSize || 15); settings._fontV3 = true; localStorage.setItem("islenote-settings", JSON.stringify(settings)); }
 function saveSettings() { localStorage.setItem("islenote-settings", JSON.stringify(settings)); syncSettingsUI(); }
 
 let tree = [];           // vault entries
@@ -83,8 +84,13 @@ function applyTheme() {
   if (t === "system") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   document.documentElement.dataset.theme = t;
   $("#stTheme").textContent = t === "dark" ? "暗色主题" : "亮色主题";
+  document.documentElement.style.setProperty("--ui-font", settings.uiFontSize + "px");
+  document.documentElement.style.setProperty("--side-font", settings.uiFontSize + "px");
+  document.documentElement.style.setProperty("--editor-font", settings.fontSize + "px");
   $("#editor").style.fontSize = settings.fontSize + "px";
   $("#lineNums").style.fontSize = (settings.fontSize - 1) + "px";
+  $("#richEditor").style.fontSize = (settings.fontSize + 0.5) + "px";
+  $("#preview").style.fontSize = settings.fontSize + "px";
   $("#minimap").classList.toggle("hidden", !settings.minimap);
 }
 function toggleTheme() {
@@ -126,7 +132,7 @@ async function loadTree() {
   flatFiles = [];
   (function flat(list) { for (const e of list) { if (e.is_dir) flat(e.children); else flatFiles.push(e); } })(tree);
   $("#vaultPath").textContent = settings.vault;
-  $("#titleCenter").textContent = "知屿 IsleNote — " + settings.vault;
+  $("#titleCenterText").textContent = "知屿 IsleNote — " + settings.vault;
   $("#welcome").classList.add("hidden");
   renderTree(); renderGraph(); updateStatus();
 }
@@ -878,6 +884,9 @@ function syncSettingsUI() {
   $("#setNaming").value = settings.naming;
   $("#setTheme").value = settings.theme;
   $("#setFont").value = settings.fontSize;
+  $("#setUiFont").value = settings.uiFontSize;
+  $("#fontVal").textContent = settings.fontSize + "px";
+  $("#uiFontVal").textContent = settings.uiFontSize + "px";
   $("#setColorIcons").checked = settings.colorIcons;
   $("#setMinimap").checked = settings.minimap;
   $("#setEverything").checked = settings.everythingEnabled !== false;
@@ -1009,7 +1018,30 @@ function bindEvents() {
     $("#btnMin").onclick = () => win.minimize();
     $("#btnMax").onclick = () => win.toggleMaximize();
     $("#btnClose").onclick = () => win.close();
+    const syncMaxIcon = async () => {
+      try {
+        const maxed = await win.isMaximized();
+        $("#maxRect").classList.toggle("hidden", maxed);
+        $("#restorePath").classList.toggle("hidden", !maxed);
+        $("#btnMax").title = maxed ? "还原" : "最大化";
+        document.body.classList.toggle("maximized", maxed);
+      } catch (e) { /* 图标同步失败不影响使用 */ }
+    };
+    if (win.onResized) win.onResized(syncMaxIcon);
+    syncMaxIcon();
+    // 自定义标题栏拖动（双击最大化/还原），按钮与菜单不触发拖动
+    $("#titlebar").addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest("#winBtns,.menu")) return;
+      if (e.detail === 2) { win.toggleMaximize(); return; }
+      win.startDragging();
+    });
   }
+  let titleDownPos = null;
+  $("#titleCenter").addEventListener("mousedown", (e) => { titleDownPos = [e.clientX, e.clientY]; });
+  $("#titleCenter").addEventListener("click", (e) => {
+    if (titleDownPos && Math.hypot(e.clientX - titleDownPos[0], e.clientY - titleDownPos[1]) > 4) return;
+    openPalette("quick");
+  });
   const ed = $("#editor");
   ed.addEventListener("input", onEdit);
   ed.addEventListener("scroll", syncScroll);
@@ -1131,7 +1163,8 @@ function bindEvents() {
   $("#setAssets").onchange = (e) => { settings.assets = e.target.value.trim() || "assets"; saveSettings(); };
   $("#setNaming").onchange = (e) => { settings.naming = e.target.value; saveSettings(); };
   $("#setTheme").onchange = (e) => { settings.theme = e.target.value; saveSettings(); applyTheme(); };
-  $("#setFont").onchange = (e) => { settings.fontSize = Math.min(22, Math.max(12, +e.target.value || 14)); saveSettings(); applyTheme(); };
+  $("#setFont").oninput = (e) => { settings.fontSize = Math.min(22, Math.max(13, +e.target.value || 15)); saveSettings(); applyTheme(); };
+  $("#setUiFont").oninput = (e) => { settings.uiFontSize = Math.min(19, Math.max(13, +e.target.value || 15)); saveSettings(); applyTheme(); };
   $("#setColorIcons").onchange = (e) => { settings.colorIcons = e.target.checked; saveSettings(); renderTree(); };
   $("#setMinimap").onchange = (e) => { settings.minimap = e.target.checked; saveSettings(); applyTheme(); };
   $("#setEverything").onchange = (e) => {
@@ -1167,7 +1200,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.2.0 启动");
+  log("知屿 IsleNote v0.3.0 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
