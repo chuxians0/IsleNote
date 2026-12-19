@@ -305,9 +305,14 @@ fn find_file_ci(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
 
 #[tauri::command]
 async fn open_chm(path: String) -> Result<ChmInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || open_chm_blocking(&path))
+    let p2 = path.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || open_chm_blocking(&path))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if let Err(e) = &r {
+        app_log(&format!("CHM 应用内解包失败：{}（{}）", e, p2));
+    }
+    r
 }
 
 fn open_chm_blocking(path: &str) -> Result<ChmInfo, String> {
@@ -476,6 +481,120 @@ async fn chm_search(dir: String, query: String) -> Result<Vec<ChmHit>, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/* ---------- 系统打开（绕开 opener scope：任意盘符/中文路径都能开） ---------- */
+fn app_log(msg: &str) {
+    use std::io::Write;
+    let p = std::env::temp_dir().join("islenote.log");
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{}] {}", secs, msg);
+    }
+}
+
+#[tauri::command]
+async fn open_with_system(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_with_system_blocking(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open_with_system_blocking(path: &str) -> Result<(), String> {
+    let src = PathBuf::from(path);
+    if !src.exists() {
+        app_log(&format!("系统打开失败，文件不存在：{}", path));
+        return Err(format!("文件不存在，可能已被移动或删除：{}", path));
+    }
+    let is_chm = src
+        .extension()
+        .map(|x| x.to_string_lossy().eq_ignore_ascii_case("chm"))
+        .unwrap_or(false);
+    #[cfg(windows)]
+    {
+        if is_chm {
+            // hh.exe 对中文/空格/逗号/# 路径不稳定：复制到临时 ASCII 路径再打开
+            let needs_ascii = !path.is_ascii() || path.contains(['#', ',', ' ']);
+            let target = if needs_ascii {
+                let meta = fs::metadata(&src).map_err(|e| e.to_string())?;
+                let mut hash: u64 = 0xcbf29ce484222325;
+                for b in path.bytes().chain(meta.len().to_le_bytes()) {
+                    hash ^= b as u64;
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+                let dir = std::env::temp_dir().join("islenote-chm-open");
+                fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{}", e))?;
+                let dst = dir.join(format!("{:016x}.chm", hash));
+                let fresh = fs::metadata(&dst).map(|m| m.len() == meta.len()).unwrap_or(false);
+                if !fresh {
+                    fs::copy(&src, &dst)
+                        .map_err(|e| format!("复制 CHM 到临时路径失败：{}", e))?;
+                }
+                app_log(&format!("CHM 系统打开：{} -> {}", path, dst.display()));
+                dst
+            } else {
+                src.clone()
+            };
+            let hh = PathBuf::from(r"C:\Windows\hh.exe");
+            if !hh.exists() {
+                app_log("CHM 系统打开失败：系统没有 hh.exe");
+                return Err("系统没有 hh.exe（Windows 帮助查看器），无法打开 CHM".to_string());
+            }
+            // Command::arg 由标准库正确引用参数，中文/空格/逗号不再截断
+            Command::new(&hh)
+                .arg(&target)
+                .spawn()
+                .map_err(|e| {
+                    app_log(&format!("hh.exe 启动失败：{}（{}）", e, target.display()));
+                    format!("启动 Windows 帮助查看器失败：{}", e)
+                })?;
+            return Ok(());
+        }
+        // 其他文件/文件夹：explorer 按默认程序打开（退出码不可靠，只 spawn）
+        Command::new("explorer.exe")
+            .arg(&src)
+            .spawn()
+            .map_err(|e| {
+                app_log(&format!("系统打开失败：{}（{}）", e, path));
+                format!("系统打开失败：{}", e)
+            })?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        Command::new(prog)
+            .arg(&src)
+            .spawn()
+            .map_err(|e| format!("系统打开失败：{}", e))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let src = PathBuf::from(&path);
+    if !src.exists() {
+        return Err(format!("文件不存在，可能已被移动或删除：{}", path));
+    }
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(format!("/select,{}", path))
+            .spawn()
+            .map_err(|e| format!("打开资源管理器失败：{}", e))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = if src.is_dir() { src.clone() } else { src.parent().map(|p| p.to_path_buf()).unwrap_or(src) };
+        let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        Command::new(prog).arg(&dir).spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -709,6 +828,8 @@ pub fn run() {
             watch_vault,
             open_chm,
             chm_search,
+            open_with_system,
+            reveal_in_explorer,
             exit_app
         ])
         .run(tauri::generate_context!())
