@@ -264,6 +264,74 @@ pub fn copy_file_unique(src: &str, dest: &str) -> Result<String, String> {
     Ok(target.to_string_lossy().to_string())
 }
 
+pub fn is_dir_path(path: &str) -> bool {
+    Path::new(path).is_dir()
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| format!("创建文件夹失败 {}：{}", dest.display(), e))?;
+    let entries =
+        fs::read_dir(src).map_err(|e| format!("读取文件夹失败 {}：{}", src.display(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("{}：{}", from.display(), e))?;
+        if ft.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)
+                .map_err(|e| format!("复制失败 {}：{}", from.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+/// 复制文件或整个文件夹到目标路径（外部拖入用）；同名自动加 -1/-2 后缀，
+/// 不覆盖。源是文件夹且目标落在源自身/子级时拒绝，避免自己复制自己。
+pub fn copy_path_unique(src: &str, dest: &str) -> Result<String, String> {
+    let src_p = Path::new(src);
+    if src_p.is_file() {
+        return copy_file_unique(src, dest);
+    }
+    if !src_p.is_dir() {
+        return Err(format!("源路径不存在：{}", src));
+    }
+    let dest_p = PathBuf::from(dest);
+    // 防自复制：目标等于源、或在源的子级里（源在知识库内往自己里面拖）
+    let src_canon = fs::canonicalize(src_p).unwrap_or_else(|_| src_p.to_path_buf());
+    if let Some(parent) = dest_p.parent() {
+        if let Ok(parent_canon) = fs::canonicalize(parent) {
+            let dest_abs = parent_canon.join(dest_p.file_name().unwrap_or_default());
+            if dest_abs == src_canon || dest_abs.starts_with(&src_canon) {
+                return Err("不能把文件夹复制到它自己里面".into());
+            }
+        }
+    }
+    if let Some(parent) = dest_p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let name = dest_p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "folder".into());
+    let parent = dest_p.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let mut target = dest_p.clone();
+    if target.exists() {
+        for i in 1..1000 {
+            let cand = parent.join(format!("{}-{}", name, i));
+            if !cand.exists() {
+                target = cand;
+                break;
+            }
+        }
+    }
+    copy_dir_recursive(src_p, &target)?;
+    Ok(target.to_string_lossy().to_string())
+}
+
 #[cfg(windows)]
 mod win {
     //! Everything 官方 IPC（WM_COPYDATA）最小实现，协议见 voidtools SDK everything_ipc.h：

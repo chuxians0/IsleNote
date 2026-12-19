@@ -1069,7 +1069,140 @@ async function dropEverythingOnFolder(item, folderRel) {
 }
 function clearDropTargets() {
   $$(".trow.dropTarget").forEach(x => x.classList.remove("dropTarget"));
+  $("#tree").classList.remove("dropRoot");
   $("#editorArea").classList.remove("dropTarget");
+}
+
+/* ---------- 外部文件拖入（资源管理器 → 知屿，日常习惯对齐 VS Code/Obsidian） ----------
+   EXE 里走 Tauri 原生拖放事件（dragDropEnabled=true），拿到真实路径；
+   内部树内拖拽与 Everything 结果拖拽是自绘指针事件，不受影响。 */
+const baseNameOf = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+function externalTargetAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  if (!el || !el.closest) return null;
+  const row = el.closest(".trow");
+  if (row && row.dataset.rel !== undefined) {
+    return { type: "dir", dir: row.dataset.dir ? row.dataset.rel : dirOf(row.dataset.rel), row };
+  }
+  if (el.closest("#tree")) return { type: "root", dir: "" };
+  if (el.closest("#editorArea")) return { type: "editor" };
+  return null;
+}
+function highlightExternal(target) {
+  clearDropTargets();
+  if (!target) return;
+  if (target.type === "dir" && target.row) target.row.classList.add("dropTarget");
+  else if (target.type === "root") $("#tree").classList.add("dropRoot");
+  else if (target.type === "editor") $("#editorArea").classList.add("dropTarget");
+}
+async function copyExternalInto(paths, dirRel) {
+  // 原样复制进指定文件夹（不改道 assets），同名自动加后缀，源文件保留
+  let ok = 0; const fails = [];
+  for (const p of paths) {
+    const name = baseNameOf(p);
+    try {
+      await invoke("copy_path_unique", {
+        src: p,
+        dest: joinPath(settings.vault, (dirRel ? dirRel + "/" : "") + name),
+      });
+      ok++;
+    } catch (e) { fails.push(name + "：" + e); }
+  }
+  if (dirRel) expanded.add(dirRel);
+  await loadTree();
+  return { ok, fails };
+}
+async function handleExternalDrop(paths, target) {
+  if (!paths || !paths.length) return;
+  if (!settings.vault) { toast("先打开知识库，再把文件拖进来"); return; }
+  if (!target) { toast("把文件拖到左侧文件夹或中间编辑区即可导入"); return; }
+  try {
+    if (target.type === "dir" || target.type === "root") {
+      const { ok, fails } = await copyExternalInto(paths, target.dir);
+      const where = target.dir || "知识库根目录";
+      toast(ok
+        ? `已复制 ${ok} 个到「${where}」` + (fails.length ? `；失败 ${fails.length} 个：${fails.join("；")}` : "")
+        : "拖入失败：" + fails.join("；"));
+      return;
+    }
+    // 编辑区
+    if (cur()) {
+      let ok = 0; const fails = [];
+      for (const p of paths) {
+        const name = baseNameOf(p);
+        try {
+          const isDir = await invoke("path_is_dir", { path: p });
+          if (isDir) {
+            const dirRel = dirOf(cur().rel);
+            const actual = await invoke("copy_path_unique", {
+              src: p, dest: joinPath(settings.vault, (dirRel ? dirRel + "/" : "") + name),
+            });
+            await loadTree();
+            const vaultNorm = settings.vault.replace(/[\\/]+$/, "");
+            const rel = actual.startsWith(vaultNorm)
+              ? actual.slice(vaultNorm.length).replace(/^[\\/]+/, "").replace(/\\/g, "/")
+              : (dirRel ? dirRel + "/" : "") + name;
+            insertAtCursor(`[${name}](${relFromTo(dirRel, rel)})\n`);
+          } else {
+            // 附件进 assets 并插入相对引用，md/txt 进当前笔记所在文件夹并插入链接
+            await insertEverythingRef({ name, path: p, is_dir: false }, dirOf(cur().rel));
+          }
+          ok++;
+        } catch (e) { fails.push(name + "：" + e); }
+      }
+      await loadTree();
+      toast(ok
+        ? `已复制 ${ok} 个并插入当前笔记` + (fails.length ? `；失败 ${fails.length} 个：${fails.join("；")}` : "")
+        : "拖入失败：" + fails.join("；"));
+      return;
+    }
+    // 没打开笔记：复制进根目录，md/txt 顺手打开，绝不静默无反应
+    const { ok, fails } = await copyExternalInto(paths, "");
+    const firstNote = paths.map(baseNameOf).find(n => /\.(md|markdown|txt)$/i.test(n));
+    if (firstNote) {
+      const f = flatFiles.find(x => x.rel === firstNote) ||
+        flatFiles.find(x => x.name.startsWith(firstNote.replace(/(\.[^.]+)$/, "-")));
+      if (f) await openFile(f);
+    }
+    toast(ok
+      ? `已复制 ${ok} 个到知识库根目录` + (firstNote ? "，已打开拖入的笔记" : "（打开一篇笔记后拖到编辑区可自动插入引用）")
+        + (fails.length ? `；失败 ${fails.length} 个：${fails.join("；")}` : "")
+      : "拖入失败：" + fails.join("；"));
+  } catch (e) { toast("拖入失败：" + e); }
+}
+function bindExternalDrop() {
+  // 阻止 WebView 默认打开拖入文件
+  document.addEventListener("dragover", (e) => { e.preventDefault(); });
+  if (T && T.webviewWindow && T.webviewWindow.getCurrentWebviewWindow) {
+    // EXE：只走原生事件，HTML5 drop 不再导入，避免同一批文件重复复制
+    document.addEventListener("drop", (e) => { e.preventDefault(); });
+    try {
+      T.webviewWindow.getCurrentWebviewWindow().onDragDropEvent((event) => {
+        const payload = event.payload || {};
+        const pos = payload.position || { x: 0, y: 0 };
+        const x = pos.x / (window.devicePixelRatio || 1);
+        const y = pos.y / (window.devicePixelRatio || 1);
+        if (payload.type === "enter" || payload.type === "over") {
+          highlightExternal(externalTargetAt(x, y));
+        } else if (payload.type === "leave") {
+          clearDropTargets();
+        } else if (payload.type === "drop") {
+          const target = externalTargetAt(x, y);
+          clearDropTargets();
+          handleExternalDrop(payload.paths || [], target);
+        }
+      }).catch(err => log("原生拖放监听失败：" + err));
+    } catch (err) { log("原生拖放监听失败：" + err); }
+  } else {
+    // 浏览器预览兜底：无真实路径，只能把文件内容插入当前笔记
+    document.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const files = [...(e.dataTransfer.files || [])];
+      if (!files.length) return;
+      if (!cur()) { toast("先打开一篇笔记，再把文件拖到编辑区"); return; }
+      files.forEach(f => insertAssetFile(f, f.type.startsWith("image/")));
+    });
+  }
 }
 
 /* ---------- views / settings ---------- */
@@ -1255,8 +1388,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.3.8。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.8") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.3.9。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.9") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1381,14 +1514,9 @@ function bindEvents() {
       insertAssetFile(named, true);
     }
   });
-  // 外部文件（资源管理器）拖入编辑区：tauri.conf 已关 dragDropEnabled，
-  // WebView2 的 HTML5 drop 才能拿到文件；内部拖拽走指针事件，不经这里。
-  document.addEventListener("dragover", (e) => { e.preventDefault(); });
-  document.addEventListener("drop", (e) => {
-    e.preventDefault();
-    const file = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file && cur()) insertAssetFile(file, file.type.startsWith("image/"));
-  });
+  // 外部文件（资源管理器）拖入：EXE 走 Tauri 原生拖放（真实路径、多文件/文件夹），
+  // 可拖到左侧文件夹/根目录/编辑区；内部拖拽走指针事件，不经这里。
+  bindExternalDrop();
   $("#everythingInput").addEventListener("input", () => {
     clearTimeout(window._evT); window._evT = setTimeout(doEverythingSearch, 250);
   });
@@ -1495,7 +1623,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.8 启动");
+  log("知屿 IsleNote v0.3.9 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();

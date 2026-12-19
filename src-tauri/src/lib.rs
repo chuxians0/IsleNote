@@ -253,6 +253,19 @@ fn copy_file_unique(src: String, dest: String) -> Result<String, String> {
     everything::copy_file_unique(&src, &dest)
 }
 
+#[tauri::command]
+async fn copy_path_unique(src: String, dest: String) -> Result<String, String> {
+    // 文件夹递归复制可能较慢，放阻塞线程池
+    tauri::async_runtime::spawn_blocking(move || everything::copy_path_unique(&src, &dest))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn path_is_dir(path: String) -> bool {
+    everything::is_dir_path(&path)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -313,6 +326,8 @@ pub fn run() {
             everything_status,
             everything_search,
             copy_file_unique,
+            copy_path_unique,
+            path_is_dir,
             exit_app
         ])
         .run(tauri::generate_context!())
