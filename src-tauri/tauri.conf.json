@@ -57,7 +57,7 @@
   },
   "identifier": "com.chuxians.islenote",
   "productName": "IsleNote",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU2OUM1NDhGOTQzMkNFOTEKUldTUnpqS1VqMVNjVnZUcnhNdkYxeVVESy9EUnJ6Q0pNQldJdDF1NzVGN0hHbXZKaE5PL0ZBQSsK",
