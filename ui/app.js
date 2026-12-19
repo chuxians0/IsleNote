@@ -1201,8 +1201,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.3.5。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.5") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.3.6。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.6") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1406,14 +1406,6 @@ function bindEvents() {
       saveSettings(); applyTheme(); loadTree(); toast("设置 JSON 已应用");
     } catch (e) { toast("JSON 格式不对：" + e.message); }
   };
-  // 液态玻璃高光跟随指针（--mx/--my 驱动径向高光位置）
-  document.addEventListener("pointermove", (e) => {
-    const g = e.target.closest && e.target.closest("#dialogCard,#palette,#ctxMenu,#toast,.setupCard,#modeBtns,#titleCenter,.tab.on");
-    if (!g) return;
-    const r = g.getBoundingClientRect();
-    g.style.setProperty("--mx", ((e.clientX - r.left) / r.width * 100) + "%");
-    g.style.setProperty("--my", ((e.clientY - r.top) / r.height * 100) + "%");
-  }, { passive: true });
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
     if (settings.theme === "system") applyTheme();
   });
@@ -1424,7 +1416,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.5 启动");
+  log("知屿 IsleNote v0.3.6 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
