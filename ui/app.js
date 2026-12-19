@@ -407,7 +407,7 @@ function showMenu(ev, items) {
   m.style.left = ev.clientX + "px"; m.style.top = ev.clientY + "px";
   m.classList.remove("hidden");
 }
-document.addEventListener("click", (e) => { if (!e.target.closest("#ctxMenu")) $("#ctxMenu").classList.add("hidden"); });
+document.addEventListener("click", (e) => { if (!e.target.closest("#ctxMenu")) closeCtxMenu(); });
 function folderMenu(ev, e) {
   showMenu(ev, [
     ["在此新建笔记", () => newNote(null, e.rel)],
@@ -832,7 +832,10 @@ const COMMANDS = [
   ["打开设置", () => switchView("settings")],
   ["刷新文件树", () => loadTree()]
 ];
+function isPaletteOpen() { return !$("#palette").classList.contains("hidden"); }
+function closeCtxMenu() { $("#ctxMenu").classList.add("hidden"); }
 function openPalette(mode) {
+  closeCtxMenu();
   paletteMode = mode;
   $("#palette").classList.remove("hidden");
   const input = $("#paletteInput");
@@ -842,6 +845,10 @@ function openPalette(mode) {
   input.focus();
 }
 function closePalette() { $("#palette").classList.add("hidden"); }
+function togglePalette(mode) {
+  if (isPaletteOpen() && paletteMode === mode) closePalette();
+  else openPalette(mode);
+}
 function renderPalette(q) {
   const list = $("#paletteList"); list.innerHTML = "";
   if (paletteMode === "quick") {
@@ -1062,6 +1069,7 @@ function clearDropTargets() {
 
 /* ---------- views / settings ---------- */
 function switchView(name) {
+  closePalette(); closeCtxMenu();
   $$(".act[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
   for (const v of ["Files", "Search", "Graph", "Settings", "About", "Everything"]) {
     $("#side" + v).classList.toggle("hidden", v.toLowerCase() !== name);
@@ -1201,8 +1209,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.3.6。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.6") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.3.7。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.7") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1255,8 +1263,8 @@ function bindEvents() {
     applyMode();
   });
   $$("#titlebar .menu").forEach(m => m.onclick = () => {
-    const map = { newNote: () => newNote(), palette: () => openPalette("command"),
-      toggleTheme, quickOpen: () => openPalette("quick"),
+    const map = { newNote: () => newNote(), palette: () => togglePalette("command"),
+      toggleTheme, quickOpen: () => togglePalette("quick"),
       about: () => switchView("about") };
     if (map[m.dataset.cmd]) map[m.dataset.cmd]();
   });
@@ -1292,7 +1300,7 @@ function bindEvents() {
   $("#titleCenter").addEventListener("mousedown", (e) => { titleDownPos = [e.clientX, e.clientY]; });
   $("#titleCenter").addEventListener("click", (e) => {
     if (titleDownPos && Math.hypot(e.clientX - titleDownPos[0], e.clientY - titleDownPos[1]) > 4) return;
-    openPalette("quick");
+    togglePalette("quick");
   });
   const ed = $("#editor");
   ed.addEventListener("input", onEdit);
@@ -1364,7 +1372,25 @@ function bindEvents() {
       const item = paletteItems[paletteSel]; closePalette(); item.fn();
     } else if (e.key === "Escape") closePalette();
   });
-  $("#palette").addEventListener("click", (e) => { if (e.target.id === "palette") closePalette(); });
+  // 浮层关闭：#palette 只是顶部小框、不是全屏遮罩，点空白处事件根本不进它，
+  // 旧的 #palette click 判断永远等不到外部点击，所以弹窗锁死不消失。
+  // 改在 document 捕获阶段听 pointerdown：点到浮层外（且不是打开它的顶部搜索框/菜单，
+  // 那两处走 toggle）就关快速打开/命令面板与右键菜单。
+  document.addEventListener("pointerdown", (e) => {
+    if (isPaletteOpen() && !e.target.closest("#palette,#titleCenter,#titlebar .menu")) closePalette();
+    if (!e.target.closest("#ctxMenu")) closeCtxMenu();
+  }, true);
+  document.addEventListener("contextmenu", (e) => {
+    if (!e.target.closest("#ctxMenu")) closeCtxMenu();
+    if (isPaletteOpen() && !e.target.closest("#palette")) closePalette();
+  }, true);
+  // 失焦关闭：Tab 把焦点移出输入框、或整个窗口失去焦点时收起浮层。
+  // 点击列表项时 relatedTarget 为空，不在这里关，交给上面的 pointerdown 判断，
+  // 免得 blur 先关掉浮层、列表项的 click 落空。
+  pi.addEventListener("blur", (e) => {
+    if (e.relatedTarget && !$("#palette").contains(e.relatedTarget)) closePalette();
+  });
+  window.addEventListener("blur", () => { closePalette(); closeCtxMenu(); });
   document.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.shiftKey && e.code === "KeyP") { e.preventDefault(); openPalette("command"); }
@@ -1372,7 +1398,10 @@ function bindEvents() {
     else if (mod && e.shiftKey && e.code === "KeyE") { e.preventDefault(); switchView("everything"); }
     else if (mod && e.code === "KeyP") { e.preventDefault(); openPalette("quick"); }
     else if (mod && e.code === "KeyS") { e.preventDefault(); saveCurrent(); }
-    else if (e.key === "Escape") { closePalette(); document.body.classList.remove("zen"); }
+    else if (e.key === "Escape") {
+      if (!$("#appDialog").classList.contains("hidden")) { $("#dialogCancel").click(); return; }
+      closePalette(); closeCtxMenu(); document.body.classList.remove("zen");
+    }
   });
   // settings bindings
   $("#setAssets").onchange = (e) => { settings.assets = e.target.value.trim() || "assets"; saveSettings(); };
@@ -1416,7 +1445,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.6 启动");
+  log("知屿 IsleNote v0.3.7 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
