@@ -243,6 +243,12 @@ async fn everything_search(
 }
 
 #[tauri::command]
+fn exit_app(app: tauri::AppHandle) {
+    // 真正退出进程：托盘存在时只关窗口 app 不会退，close 还会被前端拦截
+    app.exit(0);
+}
+
+#[tauri::command]
 fn copy_file_unique(src: String, dest: String) -> Result<String, String> {
     everything::copy_file_unique(&src, &dest)
 }
@@ -306,7 +312,8 @@ pub fn run() {
             git_sync,
             everything_status,
             everything_search,
-            copy_file_unique
+            copy_file_unique,
+            exit_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running IsleNote");
