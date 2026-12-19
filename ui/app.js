@@ -156,7 +156,7 @@ function applyTheme() {
   $("#lineNums").style.fontSize = (settings.fontSize - 1) + "px";
   $("#richEditor").style.fontSize = (settings.fontSize + 0.5) + "px";
   $("#preview").style.fontSize = settings.fontSize + "px";
-  $("#minimap").classList.toggle("hidden", !settings.minimap);
+  updateMinimapVisibility(); drawMinimap();
 }
 function toggleTheme() {
   settings.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -523,7 +523,7 @@ function showActive() {
   const t = cur();
   $("#editWrap").classList.toggle("hidden", !t);
   $("#emptyState").classList.toggle("hidden", !!t || tree.length > 0 || !settings.vault);
-  if (!t) { $("#crumbPath").textContent = ""; updateStatus(); renderRight(); return; }
+  if (!t) { $("#crumbPath").textContent = ""; updateStatus(); renderRight(); renderOutline(); updateMinimapVisibility(); return; }
   $("#crumbPath").textContent = t.rel.split("/").join(" › ");
   const isPdf = /\.pdf$/i.test(t.name);
   const isImg = /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(t.name);
@@ -548,6 +548,7 @@ function applyMode() {
   $("#richEditor").classList.toggle("hidden", t.mode !== "rich");
   $("#previewPane").classList.toggle("hidden", !splitOn || t.mode !== "md");
   if (t.mode === "md") $("#preview").innerHTML = mdToHtml(t.content, t);
+  updateMinimapVisibility();
 }
 async function saveCurrent(silent) {
   const t = cur(); if (!t) return;
@@ -561,24 +562,329 @@ async function saveCurrent(silent) {
 let autosaveTimer = null;
 function onEdit() {
   const t = cur(); if (!t) return;
-  syncFromEditor(); renderTabs(); refreshEditorMeta(); updateStatus();
+  syncFromEditor(); renderTabs(); refreshEditorMeta(); updateStatus(); scheduleOutline();
   if (splitOn && t.mode === "md") $("#preview").innerHTML = mdToHtml(t.content, t);
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => { if (t.dirty) saveCurrent(true); }, 1500);
+}
+function editorLineHeight() {
+  const ed = $("#editor");
+  const lh = parseFloat(getComputedStyle(ed).lineHeight);
+  return lh > 0 ? lh : settings.fontSize * 1.75;
 }
 function refreshEditorMeta() {
   const v = $("#editor").value;
   const lines = v.split("\n").length;
   $("#lineNums").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
-  $("#minimap").textContent = v;
+  drawMinimap();
   syncScroll();
 }
 function syncScroll() {
-  $("#lineNums").scrollTop = $("#editor").scrollTop;
   const ed = $("#editor");
-  const ratio = ed.scrollHeight > ed.clientHeight ? ed.scrollTop / (ed.scrollHeight - ed.clientHeight) : 0;
-  $("#minimap").scrollTop = ratio * ($("#minimap").scrollHeight - $("#minimap").clientHeight);
+  $("#lineNums").scrollTop = ed.scrollTop;
+  updateMinimapViewport();
+  scheduleOutlineCurrent();
 }
+
+/* ---------- 大纲（JetBrains Structure 式） ---------- */
+let outlineItems = [];            // [{level,text,line,offset,key,hasChildren}]
+const outlineCollapsedByRel = {}; // rel -> Set(key)
+function outlineCollapsedSet() {
+  const t = cur(); if (!t) return new Set();
+  if (!outlineCollapsedByRel[t.rel]) outlineCollapsedByRel[t.rel] = new Set();
+  return outlineCollapsedByRel[t.rel];
+}
+function parseHeadings(content) {
+  const lines = content.split("\n");
+  const items = [];
+  const stack = []; // {level,text}
+  const seen = {};
+  let inFence = false, offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    else if (!inFence) {
+      const m = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+      if (m) {
+        const level = m[1].length, text = m[2].trim();
+        while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+        const path = stack.map(s => s.level + ":" + s.text).join("/") + "/" + level + ":" + text;
+        seen[path] = (seen[path] || 0) + 1;
+        items.push({ level, text, line: i, offset, key: path + "#" + seen[path], hasChildren: false });
+        stack.push({ level, text });
+      }
+    }
+    offset += line.length + 1;
+  }
+  for (let i = 0; i < items.length; i++) {
+    items[i].hasChildren = i + 1 < items.length && items[i + 1].level > items[i].level;
+  }
+  return items;
+}
+function renderOutline() {
+  const t = cur(); const box = $("#outline");
+  const prevScroll = box.scrollTop;
+  box.innerHTML = "";
+  outlineItems = [];
+  const count = $("#outlineCount");
+  if (!t || !/\.(md|markdown|txt)$/i.test(t.name)) {
+    if (count) count.textContent = "";
+    box.innerHTML = '<div class="outlineEmpty">打开一篇笔记后，这里显示它的大纲</div>';
+    return;
+  }
+  outlineItems = parseHeadings(t.content);
+  if (count) count.textContent = outlineItems.length ? "· " + outlineItems.length : "";
+  if (!outlineItems.length) {
+    box.innerHTML = '<div class="outlineEmpty">暂无标题，用 # 写一级标题后这里自动生成大纲</div>';
+    return;
+  }
+  const collapsed = outlineCollapsedSet();
+  let hideBelow = Infinity; // 折叠节点的后代 level 大于它时隐藏
+  outlineItems.forEach((h, idx) => {
+    if (h.level > hideBelow) return;
+    if (h.level <= hideBelow) hideBelow = Infinity;
+    const row = document.createElement("div");
+    row.className = "orow lv" + h.level;
+    row.dataset.idx = idx;
+    row.title = h.text;
+    // 层级引导线：每级一格竖线
+    let guides = "";
+    for (let g = 1; g < h.level; g++) guides += '<span class="oguide"></span>';
+    const isCollapsed = collapsed.has(h.key);
+    row.innerHTML = guides +
+      `<span class="ochev${h.hasChildren ? "" : " leaf"}">${h.hasChildren ? (isCollapsed ? "▸" : "▾") : ""}</span>` +
+      `<span class="obadge lv${h.level}">H${h.level}</span>` +
+      `<span class="otext"></span>`;
+    row.querySelector(".otext").textContent = h.text;
+    row.querySelector(".ochev").onclick = (e) => {
+      e.stopPropagation();
+      if (!h.hasChildren) return;
+      if (collapsed.has(h.key)) collapsed.delete(h.key); else collapsed.add(h.key);
+      renderOutline();
+    };
+    row.onclick = () => jumpToHeading(h);
+    box.appendChild(row);
+    if (isCollapsed && h.hasChildren) hideBelow = h.level;
+  });
+  box.scrollTop = prevScroll;
+  updateOutlineCurrent(true);
+}
+let outlineTimer = null;
+function scheduleOutline() {
+  clearTimeout(outlineTimer);
+  outlineTimer = setTimeout(renderOutline, 150);
+}
+function jumpToHeading(h) {
+  const ed = $("#editor");
+  const t = cur(); if (!t) return;
+  if (t.mode === "rich") { // 富文本：切回 Markdown 再定位，保证跳得准
+    t.mode = "md"; syncFromEditor(); showActive();
+  }
+  ed.focus();
+  ed.setSelectionRange(h.offset, h.offset);
+  const lh = editorLineHeight();
+  ed.scrollTop = Math.max(0, 16 + h.line * lh - ed.clientHeight / 4);
+  syncScroll(); updateStatus();
+  if (splitOn && t.mode === "md") {
+    const pane = $("#previewPane");
+    const el = pane.querySelector(`[data-hline="${h.line}"]`);
+    if (el) pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top - 32;
+  }
+  updateOutlineCurrent(true);
+}
+let outlineCurrentRaf = 0;
+function scheduleOutlineCurrent() {
+  if (outlineCurrentRaf) return;
+  outlineCurrentRaf = requestAnimationFrame(() => { outlineCurrentRaf = 0; updateOutlineCurrent(false); });
+}
+function updateOutlineCurrent(force) {
+  if (!outlineItems.length) return;
+  const ed = $("#editor");
+  const lh = editorLineHeight();
+  const topLine = Math.max(0, Math.floor((ed.scrollTop - 16) / lh));
+  const bottomLine = topLine + Math.ceil(ed.clientHeight / lh);
+  let refLine = topLine + 2;
+  if (document.activeElement === ed) {
+    const caretLine = ed.value.slice(0, ed.selectionStart).split("\n").length - 1;
+    if (caretLine >= topLine && caretLine <= bottomLine) refLine = caretLine;
+  }
+  let current = -1;
+  for (let i = 0; i < outlineItems.length; i++) {
+    if (outlineItems[i].line <= refLine) current = i; else break;
+  }
+  const box = $("#outline");
+  let changed = false;
+  box.querySelectorAll(".orow").forEach(r => {
+    const on = +r.dataset.idx === current;
+    if (on !== r.classList.contains("current")) { r.classList.toggle("current", on); changed = true; }
+    if (on && (changed || force)) {
+      const rt = r.offsetTop, rb = rt + r.offsetHeight;
+      if (rt < box.scrollTop) box.scrollTop = rt - 4;
+      else if (rb > box.scrollTop + box.clientHeight) box.scrollTop = rb - box.clientHeight + 4;
+    }
+  });
+}
+function bindOutline() {
+  const h = parseInt(localStorage.getItem("islenote-outline-h") || "240", 10);
+  document.documentElement.style.setProperty("--outline-h", Math.min(600, Math.max(90, h || 240)) + "px");
+  $("#btnOutlineExpand").onclick = () => { outlineCollapsedSet().clear(); renderOutline(); };
+  $("#btnOutlineCollapse").onclick = () => {
+    const set = outlineCollapsedSet();
+    outlineItems.forEach(h => { if (h.hasChildren) set.add(h.key); });
+    renderOutline();
+  };
+  const sp = $("#outlineSplitter");
+  sp.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = $("#outlineBox").clientHeight;
+    const sideH = $("#sideFiles").clientHeight;
+    sp.classList.add("dragging");
+    const move = (mv) => {
+      const nh = Math.round(Math.min(sideH * 0.65, Math.max(90, startH - (mv.clientY - startY))));
+      document.documentElement.style.setProperty("--outline-h", nh + "px");
+      localStorage.setItem("islenote-outline-h", String(nh));
+    };
+    const up = () => {
+      sp.classList.remove("dragging");
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerup", up, true);
+    };
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerup", up, true);
+  });
+  sp.addEventListener("dblclick", () => {
+    document.documentElement.style.setProperty("--outline-h", "240px");
+    localStorage.setItem("islenote-outline-h", "240");
+  });
+}
+
+/* ---------- 小地图（JetBrains 式：全文缩略 + 可视框 + 点击/拖动） ---------- */
+function minimapVisible() {
+  const t = cur();
+  return settings.minimap && t && t.mode !== "rich" && !/\.(pdf|png|jpe?g|gif|webp|bmp|svg)$/i.test(t.name);
+}
+function updateMinimapVisibility() {
+  $("#minimap").classList.toggle("hidden", !minimapVisible());
+  if (minimapVisible()) requestAnimationFrame(() => { drawMinimap(); updateMinimapViewport(); });
+}
+function drawMinimap() {
+  const wrap = $("#minimap"), canvas = $("#minimapCanvas");
+  if (!canvas || wrap.classList.contains("hidden")) return;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  if (w < 10 || h < 10) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const lines = $("#editor").value.split("\n");
+  const total = Math.max(lines.length, 1);
+  const slot = h / total;
+  const barH = Math.max(1, Math.min(3, slot * 0.72));
+  const dark = document.documentElement.dataset.theme !== "light";
+  const cText = dark ? "rgba(190,200,210,.62)" : "rgba(70,80,90,.55)";
+  const cCode = dark ? "rgba(130,140,150,.32)" : "rgba(120,130,140,.35)";
+  const cH1 = dark ? "#2dd4bf" : "#0f766e";
+  const cH2 = dark ? "#e8a04c" : "#b45309";
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const indent = Math.min(24, line.length - line.trimStart().length);
+    const x = 7 + indent * 0.7;
+    let dispW = 0;
+    for (const ch of trimmed) dispW += ch.codePointAt(0) > 0x2e7f ? 1.75 : 0.9;
+    const bw = Math.max(3, Math.min(w - x - 5, dispW));
+    const hm = !inFence && line.match(/^(#{1,6})\s/);
+    if (hm) {
+      ctx.fillStyle = hm[1].length === 1 ? cH1 : cH2;
+      ctx.fillRect(4, i * slot, Math.min(w - 8, bw + 10), Math.max(2, barH + 0.6));
+    } else {
+      ctx.fillStyle = inFence ? cCode : cText;
+      ctx.fillRect(x, i * slot, bw, barH);
+    }
+  }
+}
+function minimapGeom() {
+  const wrap = $("#minimap"), ed = $("#editor");
+  const total = Math.max(ed.value.split("\n").length, 1);
+  const lh = editorLineHeight();
+  const topLine = Math.max(0, (ed.scrollTop - 16) / lh);
+  const visLines = ed.clientHeight / lh;
+  return { h: wrap.clientHeight, total, lh, topLine, visLines };
+}
+function updateMinimapViewport() {
+  const vp = $("#minimapViewport");
+  if (!vp || $("#minimap").classList.contains("hidden")) return;
+  const g = minimapGeom();
+  if (g.h < 10) return;
+  const top = Math.min(g.h - 14, (g.topLine / g.total) * g.h);
+  const height = Math.max(16, Math.min(g.h - top, (g.visLines / g.total) * g.h));
+  vp.style.top = top + "px";
+  vp.style.height = height + "px";
+}
+function minimapScrollToLine(line, center) {
+  const ed = $("#editor");
+  const lh = editorLineHeight();
+  const total = ed.value.split("\n").length;
+  line = Math.max(0, Math.min(total - 1, line));
+  ed.scrollTop = Math.max(0, 16 + line * lh - (center ? ed.clientHeight / 2 : 0));
+  syncScroll();
+}
+function bindMinimap() {
+  const wrap = $("#minimap"), tip = $("#minimapTip"), vp = $("#minimapViewport");
+  let drag = null; // {mode:"center"|"viewport", grabOffset}
+  const lineAt = (clientY) => {
+    const r = wrap.getBoundingClientRect();
+    const g = minimapGeom();
+    return { line: Math.floor(((clientY - r.top) / r.height) * g.total), y: clientY - r.top, rect: r, g };
+  };
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    wrap.setPointerCapture(e.pointerId);
+    const { line, y } = lineAt(e.clientY);
+    const vpTop = vp.offsetTop, vpH = vp.offsetHeight;
+    if (y >= vpTop && y <= vpTop + vpH) {
+      drag = { mode: "viewport", grabOffset: y - vpTop };
+    } else {
+      drag = { mode: "center", grabOffset: 0 };
+      minimapScrollToLine(line, true);
+    }
+    wrap.classList.add("dragging");
+  });
+  wrap.addEventListener("pointermove", (e) => {
+    const { line, y, g } = lineAt(e.clientY);
+    tip.textContent = "行 " + (Math.max(0, Math.min(g.total - 1, line)) + 1);
+    tip.classList.remove("hidden");
+    tip.style.top = Math.max(2, Math.min(wrap.clientHeight - 24, y - 10)) + "px";
+    if (!drag) return;
+    if (drag.mode === "center") minimapScrollToLine(line, true);
+    else {
+      const topLine = ((y - drag.grabOffset) / g.h) * g.total;
+      minimapScrollToLine(topLine, false);
+    }
+  });
+  const endDrag = () => { drag = null; wrap.classList.remove("dragging"); };
+  wrap.addEventListener("pointerup", endDrag);
+  wrap.addEventListener("pointercancel", endDrag);
+  wrap.addEventListener("pointerleave", () => { tip.classList.add("hidden"); });
+  wrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const ed = $("#editor");
+    const unit = e.deltaMode === 1 ? editorLineHeight() : e.deltaMode === 2 ? ed.clientHeight : 1;
+    ed.scrollTop += e.deltaY * unit;
+    syncScroll();
+  }, { passive: false });
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => { drawMinimap(); updateMinimapViewport(); }).observe(wrap);
+    new ResizeObserver(() => updateMinimapViewport()).observe($("#editor"));
+  }
+}
+
 function updateStatus() {
   const t = cur();
   $("#stSave").textContent = !settings.vault ? "● 未打开知识库" : t ? (t.dirty ? "● 未保存" : "● 已保存") : "● 知识库已打开";
@@ -591,22 +897,6 @@ function updateStatus() {
     $("#stPos").textContent = `行 ${upto.split("\n").length}，列 ${upto.length - upto.lastIndexOf("\n")}`;
   } else $("#stPos").textContent = "";
 }
-function renderOutline() {
-  const t = cur(); const box = $("#outline"); box.innerHTML = "";
-  if (!t) return;
-  for (const line of t.content.split("\n")) {
-    const m = line.match(/^(#{1,3})\s+(.+)/);
-    if (!m) continue;
-    const d = document.createElement("div");
-    d.textContent = m[2]; d.style.paddingLeft = (18 + (m[1].length - 1) * 14) + "px";
-    d.onclick = () => {
-      const idx = $("#editor").value.indexOf(line);
-      if (idx >= 0) { $("#editor").focus(); $("#editor").setSelectionRange(idx, idx); }
-    };
-    box.appendChild(d);
-  }
-}
-
 /* ---------- markdown ---------- */
 function resolveAsset(src, t) {
   if (/^(https?:|data:)/.test(src)) return src;
@@ -642,7 +932,7 @@ function mdToHtml(md, t) {
       i++; html += `<pre>${esc(code)}</pre>`; continue;
     }
     const h = line.match(/^(#{1,6})\s+(.+)/);
-    if (h) { html += `<h${h[1].length}>${inlineMd(h[2], t)}</h${h[1].length}>`; i++; continue; }
+    if (h) { html += `<h${h[1].length} data-hline="${i}">${inlineMd(h[2], t)}</h${h[1].length}>`; i++; continue; }
     if (/^\s*---+\s*$/.test(line)) { html += "<hr>"; i++; continue; }
     if (/^\|/.test(line) && i + 1 < lines.length && /^\|[\s:|-]+\|?$/.test(lines[i + 1])) {
       const head = line.split("|").filter(Boolean).map(c => `<th>${inlineMd(c.trim(), t)}</th>`).join("");
@@ -1388,8 +1678,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.3.9。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.9") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.4.0。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.4.0") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1484,8 +1774,11 @@ function bindEvents() {
   const ed = $("#editor");
   ed.addEventListener("input", onEdit);
   ed.addEventListener("scroll", syncScroll);
-  ed.addEventListener("keyup", updateStatus);
-  ed.addEventListener("click", updateStatus);
+  ed.addEventListener("keyup", () => { updateStatus(); scheduleOutlineCurrent(); });
+  ed.addEventListener("click", () => { updateStatus(); scheduleOutlineCurrent(); });
+  ed.addEventListener("select", scheduleOutlineCurrent);
+  bindOutline();
+  bindMinimap();
   $("#richEditor").addEventListener("input", onEdit);
   ed.addEventListener("keydown", (e) => {
     if (e.key === "Tab") {
@@ -1623,7 +1916,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.9 启动");
+  log("知屿 IsleNote v0.4.0 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
