@@ -408,9 +408,15 @@ mod win {
                         }
                     };
                     // EVERYTHING_IPC_LIST 头：totfolders, totfiles, totitems,
-                    // numfolders, numfiles, numitems, offset
-                    let num_items = dword(5) as usize;
-                    let items_offset = dword(6) as usize;
+                    // numfolders, numfiles, numitems, offset。
+                    // 注意：头部第 7 个 DWORD（offset）是「第一条结果的索引偏移」
+                    // （通常为 0），不是 items 数组的字节偏移；items 固定紧跟
+                    // 7 个 DWORD 头部之后，字节偏移恒为 28。
+                    let _result_index_offset = dword(6);
+                    let items_offset = 28usize;
+                    // num_items 上限：既不超过请求上限量级，也不能超过数据实际容纳量
+                    let capacity = total.saturating_sub(items_offset) / 12;
+                    let num_items = (dword(5) as usize).min(1000).min(capacity);
                     let mut paths = Vec::new();
                     for i in 0..num_items {
                         let item_off = items_offset + i * 12; // flags, filename_offset, path_offset
@@ -425,8 +431,14 @@ mod win {
                                 *base.add(o + 3),
                             ])
                         };
-                        let filename = read_wide(base, at(item_off + 4), total);
-                        let path = read_wide(base, at(item_off + 8), total);
+                        let filename_off = at(item_off + 4) as usize;
+                        let path_off = at(item_off + 8) as usize;
+                        // 偏移越界说明该项数据异常，跳过，避免读出乱码
+                        if filename_off >= total || path_off >= total {
+                            continue;
+                        }
+                        let filename = read_wide(base, filename_off as u32, total);
+                        let path = read_wide(base, path_off as u32, total);
                         if filename.is_empty() {
                             continue;
                         }
@@ -444,7 +456,12 @@ mod win {
         unsafe { DefWindowProcW(hwnd, msg, w, l) }
     }
 
+    // 串行化 IPC 查询：Everything 同一窗口只处理一个查询，且回复窗口
+    // 使用同名类，并发注册/注销会互相干扰；同一时刻只允许一个查询在飞。
+    static IPC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     pub fn ipc_query(query: &str, max: u32) -> Result<Vec<String>, String> {
+        let _guard = IPC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 在专用线程建消息窗口、发查询、泵消息等回复（带超时）
         let query = query.to_string();
         let handle = std::thread::spawn(move || -> Result<Vec<String>, String> {

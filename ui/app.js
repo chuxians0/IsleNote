@@ -960,7 +960,9 @@ async function refreshEverythingStatus() {
     return null;
   }
 }
+let everythingSeq = 0; // 搜索序号：只渲染最新一次的结果/错误，旧查询迟到或超时不覆盖界面
 async function doEverythingSearch() {
+  const seq = ++everythingSeq;
   const q = $("#everythingInput").value.trim();
   const box = $("#everythingResults");
   if (!settings.everythingEnabled) {
@@ -972,11 +974,13 @@ async function doEverythingSearch() {
   box.innerHTML = '<p class="hint">正在搜全盘…</p>';
   try {
     const r = await invoke("everything_search", { query: q, max: 200 });
+    if (seq !== everythingSeq) return; // 已有更新的搜索，丢弃旧结果
     refreshEverythingStatus();
     if (!r.items.length) { box.innerHTML = '<p class="hint">没有找到匹配的文件</p>'; return; }
     box.innerHTML = `<p class="hint">共 ${r.items.length} 条（${r.method === "es" ? "es.exe" : "IPC"}），可拖到文件夹树或编辑区</p>`;
     for (const item of r.items) box.appendChild(everythingRow(item));
   } catch (e) {
+    if (seq !== everythingSeq) return; // 旧查询的超时/错误不覆盖最新搜索
     const msg = "" + e;
     if (msg.startsWith("NOT_INSTALLED:")) {
       box.innerHTML = `<p class="hint">${esc(msg.slice(14))}</p><p class="hint"><a href="#" id="evDownload2">打开 Everything 官方下载页</a></p>`;
@@ -1251,8 +1255,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.3.7。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.7") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.3.8。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.8") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1491,7 +1495,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.7 启动");
+  log("知屿 IsleNote v0.3.8 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
