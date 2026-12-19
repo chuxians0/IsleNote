@@ -364,3 +364,97 @@ select option{background:var(--side);color:var(--text)}
 .emptyBtns{display:flex;gap:12px}
 button.big.ghost{background:transparent;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 22px;cursor:pointer;font-size:15px}
 button.big.ghost:hover{border-color:var(--accent);color:var(--accent2)}
+
+/* ===== v0.3.3 液态玻璃控件层（Apple Liquid Glass 手感）=====
+   只放控件层：对话框、命令面板、模式切换、标签页选中、开关/滑杆、
+   主按钮、右键菜单、Toast、向导卡片。编辑区/正文不铺玻璃，保可读性。
+   材质 = 半透明底 + backdrop 折射模糊 + 顶部高光边 + 内阴影，
+   动效 = 弹性 cubic-bezier 过冲 + 按压膨胀。 */
+html[data-theme="dark"]{
+  --glass-bg:rgba(52,56,63,.55); --glass-bg-strong:rgba(44,47,53,.72);
+  --glass-border:rgba(255,255,255,.16); --glass-hi:rgba(255,255,255,.28);
+  --glass-shadow:0 18px 50px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(255,255,255,.05);
+}
+html[data-theme="light"]{
+  --glass-bg:rgba(255,255,255,.5); --glass-bg-strong:rgba(255,255,255,.68);
+  --glass-border:rgba(20,40,40,.12); --glass-hi:rgba(255,255,255,.85);
+  --glass-shadow:0 18px 50px rgba(30,50,60,.16),inset 0 1px 0 rgba(255,255,255,.9),inset 0 -1px 0 rgba(20,40,40,.05);
+}
+:root{--spring:cubic-bezier(.34,1.56,.64,1)}
+#dialogCard,#palette,#ctxMenu,#toast,.setupCard{
+  background:linear-gradient(160deg,var(--glass-hi),transparent 42%),var(--glass-bg-strong);
+  -webkit-backdrop-filter:blur(22px) saturate(1.7);backdrop-filter:blur(22px) saturate(1.7);
+  border:1px solid var(--glass-border);box-shadow:var(--glass-shadow);
+}
+#dialogCard{border-radius:20px;animation:glassIn .38s var(--spring)}
+#palette{border-radius:18px;animation:glassIn .34s var(--spring)}
+#ctxMenu{border-radius:14px}
+#toast{border-radius:16px}
+.setupCard{border-radius:26px}
+@keyframes glassIn{from{opacity:0;transform:translateY(12px) scale(.96)}to{opacity:1;transform:none}}
+#palette{animation-name:glassInPalette}
+@keyframes glassInPalette{from{opacity:0;transform:translate(-50%,-10px) scale(.97)}to{opacity:1;transform:translateX(-50%)}}
+#appDialog{background:rgba(10,16,18,.4);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#dialogActions button{border-radius:12px;transition:transform .22s var(--spring),background .15s,box-shadow .15s}
+#dialogActions button:active{transform:scale(.95)}
+#dialogExtra{background:var(--glass-bg);border:1px solid var(--glass-border);color:var(--text);
+  -webkit-backdrop-filter:blur(14px) saturate(1.6);backdrop-filter:blur(14px) saturate(1.6);
+  box-shadow:inset 0 1px 0 var(--glass-hi)}
+#dialogExtra:hover{color:var(--bright)}
+#dialogOk{background:linear-gradient(180deg,#159a8c,var(--accent));box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 6px 18px rgba(15,118,110,.4)}
+#dialogCancel{background:var(--glass-bg);border:1px solid var(--glass-border);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);box-shadow:inset 0 1px 0 var(--glass-hi)}
+.primary{background:linear-gradient(180deg,#159a8c,var(--accent));box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 6px 18px rgba(15,118,110,.35);
+  transition:transform .22s var(--spring),background .15s}
+.primary:hover{background:linear-gradient(180deg,#1bb3a2,var(--accent2))}
+.primary:active{transform:scale(.96)}
+/* 模式切换：玻璃药丸组 */
+#modeBtns{background:var(--glass-bg);border:1px solid var(--glass-border);border-radius:18px;padding:3px;
+  -webkit-backdrop-filter:blur(16px) saturate(1.6);backdrop-filter:blur(16px) saturate(1.6);
+  box-shadow:inset 0 1px 0 var(--glass-hi);display:inline-flex}
+#modeBtns button{border:none;margin:0;border-radius:15px;transition:all .28s var(--spring)}
+#modeBtns button:active{transform:scale(.94)}
+#modeBtns button.on{background:linear-gradient(180deg,#159a8c,var(--accent));color:#fff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 4px 14px rgba(15,118,110,.45)}
+/* 标签页选中药丸 / 活动栏 */
+.tab{transition:all .25s var(--spring)}
+.tab.on{background:linear-gradient(160deg,var(--glass-hi),transparent 55%),var(--glass-bg);
+  border-color:var(--glass-border);border-radius:10px;
+  -webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);
+  box-shadow:inset 0 1px 0 var(--glass-hi)}
+.act{transition:all .25s var(--spring)}
+.act:active{transform:scale(.9)}
+.act.on{background:linear-gradient(160deg,var(--glass-hi),transparent 60%),var(--accent-soft);
+  box-shadow:inset 0 1px 0 var(--glass-hi)}
+.trow{transition:background .15s,transform .2s var(--spring)}
+.trow.dragging{opacity:.45;transform:scale(.98)}
+.trow.dropTarget{background:linear-gradient(160deg,var(--glass-hi),transparent 55%),var(--accent)!important;
+  border-radius:9px;box-shadow:inset 0 1px 0 rgba(255,255,255,.4)}
+#tree.dropRoot{outline:2px dashed var(--accent2);outline-offset:-4px;border-radius:10px}
+/* 开关与滑杆：玻璃拇指 */
+.sidepane input[type="checkbox"],.setupCard input[type="checkbox"]{
+  appearance:none;-webkit-appearance:none;width:44px;height:26px;border-radius:15px;flex:none;cursor:pointer;
+  background:var(--glass-bg);border:1px solid var(--glass-border);position:relative;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.18);transition:background .28s var(--spring);margin:0}
+.sidepane input[type="checkbox"]::after,.setupCard input[type="checkbox"]::after{
+  content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+  background:linear-gradient(160deg,#fff,rgba(255,255,255,.55));
+  box-shadow:0 2px 8px rgba(0,0,0,.3),inset 0 1px 0 #fff;transition:transform .32s var(--spring)}
+.sidepane input[type="checkbox"]:checked,.setupCard input[type="checkbox"]:checked{background:linear-gradient(180deg,#159a8c,var(--accent))}
+.sidepane input[type="checkbox"]:checked::after,.setupCard input[type="checkbox"]:checked::after{transform:translateX(18px)}
+.sidepane input[type="range"]{appearance:none;-webkit-appearance:none;height:6px;border-radius:4px;
+  background:var(--glass-bg);border:1px solid var(--glass-border);outline:none}
+.sidepane input[type="range"]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:22px;height:22px;border-radius:50%;
+  background:linear-gradient(160deg,#fff,rgba(255,255,255,.5));border:1px solid var(--glass-border);
+  box-shadow:0 3px 10px rgba(0,0,0,.3),inset 0 1px 0 #fff;cursor:pointer;transition:transform .2s var(--spring)}
+.sidepane input[type="range"]::-webkit-slider-thumb:hover{transform:scale(1.15)}
+.sidepane input[type="range"]::-webkit-slider-thumb:active{transform:scale(1.3,.92)}
+.sideactions button{border-radius:9px;transition:all .22s var(--spring)}
+.sideactions button:active{transform:scale(.93)}
+#titleCenter{background:var(--glass-bg);border:1px solid var(--glass-border);border-radius:11px;
+  -webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);
+  box-shadow:inset 0 1px 0 var(--glass-hi)}
+@media (prefers-reduced-motion:reduce){
+  #dialogCard,#palette,.setupCard{animation:none}
+  *{transition-duration:.01ms!important}
+}
