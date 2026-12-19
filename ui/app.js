@@ -7,7 +7,8 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 
 const settings = Object.assign({
   vault: "", assets: "assets", naming: "date", theme: "dark",
-  fontSize: 15, uiFontSize: 15, colorIcons: true, minimap: true, everythingEnabled: true, closeAction: "ask"
+  fontSize: 15, uiFontSize: 15, colorIcons: true, minimap: true, everythingEnabled: true, closeAction: "ask",
+  sidebarW: 288, rightbarW: 248
 }, JSON.parse(localStorage.getItem("islenote-settings") || "{}"));
 if (!settings._fontV3) { settings.uiFontSize = Math.max(15, settings.uiFontSize || 15); settings.fontSize = Math.max(15, settings.fontSize || 15); settings._fontV3 = true; localStorage.setItem("islenote-settings", JSON.stringify(settings)); }
 function saveSettings() { localStorage.setItem("islenote-settings", JSON.stringify(settings)); syncSettingsUI(); }
@@ -1068,6 +1069,47 @@ function clearDropTargets() {
 }
 
 /* ---------- views / settings ---------- */
+/* ---------- 三面板拖拉调宽 ---------- */
+const PANEL_LIMITS = { sidebarW: [180, 560], rightbarW: [160, 480] };
+function clampPanelW(key, w) {
+  const [lo, hi] = PANEL_LIMITS[key];
+  // 窗口较窄时再收一档，保证中间编辑区至少留 320px
+  const main = $("#main");
+  const avail = main ? main.clientWidth - 44 - 12 - 320 : hi;
+  const other = key === "sidebarW" ? (settings.rightbarW || 248) : (settings.sidebarW || 288);
+  return Math.round(Math.max(lo, Math.min(hi, Math.max(lo, avail - other), w)));
+}
+function panelEffective(key) { return clampPanelW(key, settings[key] || (key === "sidebarW" ? 288 : 248)); }
+function applyPanelWidths() {
+  // 只钳制显示宽度、不改记住的宽度：窗口缩小时面板收窄，窗口放大后恢复原宽
+  document.documentElement.style.setProperty("--sidebar-w", panelEffective("sidebarW") + "px");
+  document.documentElement.style.setProperty("--rightbar-w", panelEffective("rightbarW") + "px");
+}
+function bindSplitter(el, key, sign) {
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (key === "sidebarW") $("#sidebar").classList.remove("wide"); // Everything 宽模式下拖动以实际宽为准
+    const startX = e.clientX, startW = panelEffective(key);
+    el.classList.add("dragging"); document.body.classList.add("resizing");
+    try { el.setPointerCapture(e.pointerId); } catch (err) {}
+    const move = (ev) => { settings[key] = clampPanelW(key, startW + sign * (ev.clientX - startX)); applyPanelWidths(); };
+    const up = () => {
+      el.classList.remove("dragging"); document.body.classList.remove("resizing");
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      saveSettings(); // 记住宽度，下次打开恢复
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  });
+  el.addEventListener("dblclick", () => {
+    settings[key] = key === "sidebarW" ? 288 : 248;
+    applyPanelWidths(); saveSettings(); toast("面板宽度已恢复默认");
+  });
+}
 function switchView(name) {
   closePalette(); closeCtxMenu();
   $$(".act[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
@@ -1361,6 +1403,10 @@ function bindEvents() {
   $("#searchInput").addEventListener("input", () => {
     clearTimeout(window._searchT); window._searchT = setTimeout(doSearch, 300);
   });
+  applyPanelWidths();
+  bindSplitter($("#splitLeft"), "sidebarW", 1);
+  bindSplitter($("#splitRight"), "rightbarW", -1);
+  window.addEventListener("resize", applyPanelWidths); // 窗口缩放：中间区 flex 自适应，左右面板重新钳制
   const pi = $("#paletteInput");
   pi.addEventListener("input", () => renderPalette(pi.value.trim()));
   pi.addEventListener("keydown", (e) => {

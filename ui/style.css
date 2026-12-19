@@ -589,3 +589,16 @@ body.ptr-dragging *{cursor:grabbing!important}
   .setupCard,#dialogCard{animation:none}
   *{transition-duration:.01ms!important}
 }
+
+/* ===== v0.3.7 三面板拖拉调宽 ===== */
+:root{--sidebar-w:288px;--rightbar-w:248px}
+#sidebar{width:var(--sidebar-w);flex:none;min-width:0}
+#sidebar.wide{width:max(var(--sidebar-w),min(540px,55vw))}
+#rightbar{width:var(--rightbar-w);flex:none;min-width:0}
+#editorArea{flex:1;min-width:0}
+.splitter{flex:0 0 6px;cursor:col-resize;position:relative;z-index:5;border-radius:3px}
+.splitter::after{content:"";position:absolute;top:0;bottom:0;left:50%;width:2px;transform:translateX(-50%);border-radius:1px;background:transparent;transition:background .12s}
+.splitter:hover::after,.splitter.dragging::after{background:var(--accent)}
+body.resizing{cursor:col-resize;user-select:none}
+body.resizing iframe{pointer-events:none}
+body.zen .splitter{display:none}
