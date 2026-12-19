@@ -88,6 +88,154 @@ function toast(msg) {
 }
 
 
+
+/* ---------- 复制进度（拖入大文件夹给直观感受） ----------
+   后端分块复制并节流发 copy-progress 事件；前端进度面板显示当前文件、
+   已复制/总大小、文件数、百分比、速度与预计剩余。复制中的目标行在
+   文件树标记「复制中」，删除/重命名/移动会被拦下并说明原因，复制完
+   自动解除，不再撞 destination is in use。 */
+const copyJobs = new Map(); // jobId -> job
+let copyJobSeq = 0;
+function relFromAbs(abs) {
+  const vaultNorm = (settings.vault || "").replace(/[\\\/]+$/, "");
+  if (vaultNorm && abs && abs.toLowerCase().startsWith(vaultNorm.toLowerCase())) {
+    return abs.slice(vaultNorm.length).replace(/^[\\\/]+/, "").replace(/\\/g, "/");
+  }
+  return "";
+}
+function activeCopyJobForRel(rel) {
+  if (!rel) return null;
+  for (const job of copyJobs.values()) {
+    if (!job.active || !job.destRel) continue;
+    const d = job.destRel;
+    if (rel === d || rel.startsWith(d + "/") || d.startsWith(rel + "/")) return job;
+  }
+  return null;
+}
+function copyGuard(rel, action) {
+  const job = activeCopyJobForRel(rel);
+  if (!job) return false;
+  toast(`「${job.label}」还在复制中（${Math.floor(job.percent || 0)}%），复制完成前不能${action}，等进度条走完自动解除`);
+  return true;
+}
+function fmtEta(job) {
+  if (!job.speed_bps || job.speed_bps <= 0 || !job.total_bytes) return "";
+  const remain = Math.max(0, job.total_bytes - job.copied_bytes) / job.speed_bps;
+  if (remain < 1) return "即将完成";
+  if (remain < 60) return "约剩 " + Math.ceil(remain) + " 秒";
+  return "约剩 " + Math.floor(remain / 60) + " 分 " + Math.ceil(remain % 60) + " 秒";
+}
+function renderCopyJobs() {
+  const box = $("#copyJobs");
+  if (!box) return;
+  const jobs = [...copyJobs.values()];
+  box.classList.toggle("hidden", jobs.length === 0);
+  box.innerHTML = "";
+  for (const job of jobs) {
+    const card = document.createElement("div");
+    card.className = "copyJob" + (job.phase === "done" ? " done" : job.phase === "failed" ? " failed" : "");
+    const pct = job.phase === "done" ? 100 : Math.min(100, Math.max(0, job.percent || 0));
+    let title, detail;
+    if (job.phase === "scanning") {
+      title = `正在统计「${job.label}」…`;
+      detail = job.total_files ? `已发现 ${job.total_files} 个文件 · ${fmtSize(job.total_bytes)}` : "正在计算总大小";
+    } else if (job.phase === "done") {
+      title = job.failures && job.failures.length
+        ? `「${job.label}」复制完成，${job.failures.length} 个失败`
+        : `「${job.label}」复制完成`;
+      detail = `${job.copied_files}/${job.total_files} 个文件 · ${fmtSize(job.copied_bytes)}` +
+        (job.failures && job.failures.length ? "；失败：" + job.failures.slice(0, 3).join("；") : "");
+    } else if (job.phase === "failed") {
+      title = `「${job.label}」复制失败`;
+      detail = job.error || (job.failures || []).join("；") || "未知原因";
+    } else {
+      title = `正在复制「${job.label}」 ${Math.floor(pct)}%`;
+      detail = `${fmtSize(job.copied_bytes)} / ${fmtSize(job.total_bytes)} · ${job.copied_files}/${job.total_files} 个文件` +
+        (job.speed_bps ? ` · ${fmtSize(job.speed_bps)}/s` : "") +
+        (fmtEta(job) ? " · " + fmtEta(job) : "") +
+        (job.current_file ? `\n当前：${job.current_file}` : "");
+    }
+    card.innerHTML =
+      `<div class="copyJobHead"><span class="copyJobTitle"></span>` +
+      (job.active ? "" : `<button class="copyJobClose" title="关闭">×</button>`) + `</div>` +
+      `<div class="copyBar"><div class="copyBarFill" style="width:${pct.toFixed(1)}%"></div></div>` +
+      `<div class="copyJobDetail"></div>`;
+    card.querySelector(".copyJobTitle").textContent = title;
+    card.querySelector(".copyJobDetail").textContent = detail;
+    const close = card.querySelector(".copyJobClose");
+    if (close) close.onclick = () => { copyJobs.delete(job.jobId); renderCopyJobs(); };
+    box.appendChild(card);
+  }
+  updateCopyBadges();
+}
+function updateCopyBadges() {
+  // 不整树重渲染，只更新行上的「复制中」标记（进度事件约 10 次/秒）
+  $$("#tree .trow").forEach(row => {
+    const rel = row.dataset.rel;
+    const job = rel ? activeCopyJobForRel(rel) : null;
+    let badge = row.querySelector(".copyingBadge");
+    if (job) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "copyingBadge";
+        row.appendChild(badge);
+      }
+      badge.textContent = "复制中 " + Math.floor(job.percent || 0) + "%";
+      row.classList.add("copying");
+      row.title = "正在复制，完成后可删除/重命名/移动";
+    } else if (badge) {
+      badge.remove();
+      row.classList.remove("copying");
+      row.removeAttribute("title");
+    }
+  });
+}
+function onCopyProgress(payload) {
+  if (!payload || !payload.job_id) return;
+  let job = copyJobs.get(payload.job_id);
+  if (!job) return; // 只认本窗口发起的任务
+  Object.assign(job, payload);
+  const rel = relFromAbs(payload.dest);
+  if (rel) job.destRel = rel;
+  renderCopyJobs();
+}
+async function copyWithProgress(src, destAbs, destRel, label) {
+  const jobId = "copy-" + Date.now() + "-" + (++copyJobSeq);
+  const job = {
+    jobId, label: label || baseNameOf(src), destRel: destRel || "",
+    phase: "scanning", percent: 0, copied_bytes: 0, total_bytes: 0,
+    copied_files: 0, total_files: 0, speed_bps: 0, current_file: "",
+    failures: [], active: true,
+  };
+  copyJobs.set(jobId, job);
+  renderCopyJobs();
+  try {
+    const outcome = await invoke("copy_path_progress", { jobId, src, dest: destAbs });
+    job.phase = "done";
+    job.percent = 100;
+    job.copied_bytes = outcome.copied_bytes;
+    job.total_bytes = outcome.total_bytes;
+    job.copied_files = outcome.copied_files;
+    job.total_files = outcome.total_files;
+    job.failures = outcome.failures || [];
+    job.current_file = "";
+    const rel = relFromAbs(outcome.path);
+    if (rel) job.destRel = rel;
+    log(`复制完成：${job.label} ${job.copied_files}/${job.total_files} 个文件 ${fmtSize(job.copied_bytes)}` +
+      (job.failures.length ? `，失败 ${job.failures.length} 个：${job.failures.join("；")}` : ""));
+    return outcome;
+  } catch (e) {
+    job.phase = "failed";
+    job.error = "" + e;
+    throw e;
+  } finally {
+    job.active = false; // 复制结束立刻解除删除拦截
+    renderCopyJobs();
+    setTimeout(() => { copyJobs.delete(jobId); renderCopyJobs(); },
+      job.phase === "failed" || (job.failures && job.failures.length) ? 12000 : 5000);
+  }
+}
+
 /* ---------- 自绘对话框（替代原生 prompt / confirm / alert） ---------- */
 let dialogResolve = null;
 function closeAppDialog(value) {
@@ -310,6 +458,10 @@ async function refreshFromDisk() {
   if (vaultRefreshQueued) { vaultRefreshQueued = false; onVaultChanged(); }
 }
 const expanded = new Set(JSON.parse(localStorage.getItem("islenote-expanded") || "[]"));
+function copyingBadgeHtml(rel) {
+  const job = activeCopyJobForRel(rel);
+  return job ? `<span class="copyingBadge">复制中 ${Math.floor(job.percent || 0)}%</span>` : "";
+}
 function renderTree() {
   const box = $("#tree"); box.innerHTML = "";
   const render = (list, depth) => {
@@ -322,7 +474,7 @@ function renderTree() {
         const open = expanded.has(e.rel);
         row.innerHTML = `<span class="chev">${open ? "▾" : "▸"}</span>` +
           `<svg class="folderIcon" viewBox="0 0 24 24" fill="${folderColor(e.rel, depth)}"><path d="M3 5a2 2 0 012-2h4l2 2h8a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>` +
-          `<span>${esc(e.name)}</span>`;
+          `<span>${esc(e.name)}</span>` + copyingBadgeHtml(e.rel);
         row.onclick = () => {
           if (justDragged()) return;
           selectedDir = e.rel; selectedRel = e.rel;
@@ -336,7 +488,7 @@ function renderTree() {
         if (open) render(e.children, depth + 1);
       } else {
         const b = badgeFor(e.name);
-        row.innerHTML = `<span class="chev"></span><span class="badge" style="background:${settings.colorIcons ? b.color : "#6e6e6e"}">${b.label}</span><span>${esc(e.name)}</span>`;
+        row.innerHTML = `<span class="chev"></span><span class="badge" style="background:${settings.colorIcons ? b.color : "#6e6e6e"}">${b.label}</span><span>${esc(e.name)}</span>` + copyingBadgeHtml(e.rel);
         row.onclick = () => { if (!justDragged()) { selectedRel = e.rel; openFile(e); } };
         row.oncontextmenu = (ev) => { ev.preventDefault(); fileMenu(ev, e); };
         bindTreeDrag(row, e);
@@ -381,6 +533,7 @@ async function fixRefsAfterMove(entry, newRel) {
   }
 }
 async function moveTreeEntry(entry, targetDir) {
+  if (copyGuard(entry.rel, "移动")) return;
   if (!canDropTree(entry, targetDir)) return;
   const newRel = (targetDir ? targetDir + "/" : "") + entry.name;
   try {
@@ -542,6 +695,7 @@ function fileMenu(ev, e) {
   ]);
 }
 async function deleteEntry(e, isDir) {
+  if (copyGuard(e.rel, "删除")) return;
   const ok = await askConfirm(isDir ? "删除文件夹" : "删除文件",
     (isDir ? `删除文件夹「${e.name}」及其全部内容？` : `删除「${e.name}」？`) +
     "将移入 Windows 回收站，可在回收站还原；其中已打开的笔记标签会一并关闭。",
@@ -573,6 +727,7 @@ async function deleteEntry(e, isDir) {
   else toast("已删除（移入回收站）：" + e.rel);
 }
 async function renameEntry(e) {
+  if (copyGuard(e.rel, "重命名")) return;
   const name = await askPrompt("重命名", e.name, { label: "新名称", confirmText: "重命名" });
   if (!name || name === e.name) return;
   const toRel = (dirOf(e.rel) ? dirOf(e.rel) + "/" : "") + name;
@@ -1777,7 +1932,8 @@ async function importEverythingFile(item, targetDirRel) {
   const destRel = isAttachmentName(item.name)
     ? (aDir ? aDir + "/" : "") + item.name
     : (targetDirRel ? targetDirRel + "/" : "") + item.name;
-  const actual = await invoke("copy_file_unique", { src: item.path, dest: joinPath(settings.vault, destRel) });
+  const outcome = await copyWithProgress(item.path, joinPath(settings.vault, destRel), destRel, item.name);
+  const actual = outcome.path;
   await loadTree();
   // 实际落盘路径转回相对路径（可能被加了 -1 后缀）
   const vaultNorm = settings.vault.replace(/[\\/]+$/, "");
@@ -1849,10 +2005,12 @@ async function copyExternalInto(paths, dirRel) {
   for (const p of paths) {
     const name = baseNameOf(p);
     try {
-      const actual = await invoke("copy_path_unique", {
-        src: p,
-        dest: joinPath(settings.vault, (dirRel ? dirRel + "/" : "") + name),
-      });
+      const destRel = (dirRel ? dirRel + "/" : "") + name;
+      const outcome = await copyWithProgress(p, joinPath(settings.vault, destRel), destRel, name);
+      const actual = outcome.path;
+      if (outcome.failures && outcome.failures.length) {
+        fails.push(name + " 有 " + outcome.failures.length + " 个文件失败：" + outcome.failures.slice(0, 3).join("；"));
+      }
       rels.push(actual.startsWith(vaultNorm)
         ? actual.slice(vaultNorm.length).replace(/^[\\/]+/, "").replace(/\\/g, "/")
         : (dirRel ? dirRel + "/" : "") + name);
@@ -1896,9 +2054,12 @@ async function handleExternalDrop(paths, target) {
           const isDir = await invoke("path_is_dir", { path: p });
           if (isDir) {
             const dirRel = dirOf(cur().rel);
-            const actual = await invoke("copy_path_unique", {
-              src: p, dest: joinPath(settings.vault, (dirRel ? dirRel + "/" : "") + name),
-            });
+            const destRel = (dirRel ? dirRel + "/" : "") + name;
+            const outcome = await copyWithProgress(p, joinPath(settings.vault, destRel), destRel, name);
+            const actual = outcome.path;
+            if (outcome.failures && outcome.failures.length) {
+              fails.push(name + " 有 " + outcome.failures.length + " 个文件失败：" + outcome.failures.slice(0, 3).join("；"));
+            }
             await loadTree();
             const vaultNorm = settings.vault.replace(/[\\/]+$/, "");
             const rel = actual.startsWith(vaultNorm)
@@ -2150,7 +2311,7 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.4.3。"; toast("已是最新版本"); return; }
+    if (!update) { status.textContent = "已是最新版本 v0.4.4。"; toast("已是最新版本"); return; }
     status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.4.2") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
@@ -2410,6 +2571,8 @@ function bindEvents() {
   if (T && T.event && T.event.listen) {
     T.event.listen("vault-changed", () => onVaultChanged())
       .catch(err => log("知识库监听事件注册失败：" + err));
+    T.event.listen("copy-progress", (e) => onCopyProgress(e.payload))
+      .catch(err => log("复制进度事件注册失败：" + err));
   }
   $("#everythingInput").addEventListener("input", () => {
     clearTimeout(window._evT); window._evT = setTimeout(doEverythingSearch, 250);
@@ -2532,7 +2695,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.4.3 启动");
+  log("知屿 IsleNote v0.4.4 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();

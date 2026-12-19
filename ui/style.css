@@ -685,3 +685,21 @@ html[data-theme="light"] #minimapViewport{background:rgba(15,118,110,.10);border
 #chmNav .chmHit{white-space:normal}
 #chmNav .chmHit small{display:block;color:var(--dim);margin-top:2px;line-height:1.5}
 #chmFrame{flex:1;border:none;background:#fff;min-width:0}
+
+/* ===== v0.4.4 复制进度 ===== */
+#copyJobs{position:fixed;right:22px;bottom:96px;z-index:102;display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 44px))}
+#copyJobs.hidden{display:none}
+.copyJob{background:var(--side);border:1px solid var(--border2);border-radius:10px;padding:12px 14px;box-shadow:var(--shadow);color:var(--text)}
+.copyJob.done{border-color:var(--accent)}
+.copyJob.failed{border-color:#dc2626}
+.copyJobHead{display:flex;align-items:center;gap:8px}
+.copyJobTitle{flex:1;font-weight:700;color:var(--bright);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.copyJobClose{border:none;background:none;color:var(--dim);font-size:16px;cursor:pointer;padding:0 2px}
+.copyJobClose:hover{color:var(--bright)}
+.copyBar{height:8px;border-radius:5px;background:var(--hover);overflow:hidden;margin:9px 0 7px}
+.copyBarFill{height:100%;border-radius:5px;background:var(--accent);transition:width .15s linear}
+.copyJob.done .copyBarFill{background:var(--accent2)}
+.copyJob.failed .copyBarFill{background:#dc2626}
+.copyJobDetail{font-size:12.5px;color:var(--dim);line-height:1.6;white-space:pre-line;word-break:break-all}
+.trow .copyingBadge{flex:none;margin-left:auto;font-size:11px;font-weight:700;color:var(--accent2);border:1px solid var(--accent);border-radius:999px;padding:1px 7px;white-space:nowrap}
+.trow.copying{opacity:.85}

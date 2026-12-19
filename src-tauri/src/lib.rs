@@ -110,16 +110,39 @@ fn rename_path(from: String, to: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn delete_path(path: String) -> Result<(), String> {
-    // 移入 Windows 回收站（可还原）；失败把原因原样返回前端提示，不再静默
-    let p = PathBuf::from(&path);
-    if !p.exists() {
-        return Ok(());
-    }
-    trash::delete(&p).map_err(|e| format!("移入回收站失败：{}", e))
+async fn delete_path(path: String) -> Result<(), String> {
+    // 移入 Windows 回收站（可还原）；失败把原因原样返回前端提示，不再静默。
+    // 刚复制完的文件常被杀毒/索引短暂占用（destination is in use），
+    // 自动重试几次骑过瞬时占用，真被其他程序占着才报错。
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        if !p.exists() {
+            return Ok(());
+        }
+        let mut last_err = String::new();
+        for attempt in 0..6 {
+            match trash::delete(&p) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = format!("{}", e);
+                    if !p.exists() {
+                        return Ok(());
+                    }
+                    if attempt < 5 {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                    }
+                }
+            }
+        }
+        Err(format!("移入回收站失败：{}", last_err))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/* ---------- 知识库监听（轮询快照比对，防抖在前端） ---------- */
+/* ---------- 知识库监听（轮询快照比对，防抖在前端） ----------
+   只读目录与元数据（大小/修改时间），从不打开文件内容，不锁文件，
+   不会造成复制完删除时 destination is in use 的占用。 */
 static WATCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn snapshot(root: &Path, dir: &Path, map: &mut std::collections::HashMap<String, (u64, u128, bool)>, depth: usize) {
@@ -598,6 +621,24 @@ async fn copy_path_unique(src: String, dest: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn copy_path_progress(
+    app: tauri::AppHandle,
+    job_id: String,
+    src: String,
+    dest: String,
+) -> Result<everything::CopyOutcome, String> {
+    // 带进度的复制：后端分块复制、节流发 copy-progress 事件给前端进度条
+    use tauri::Emitter;
+    tauri::async_runtime::spawn_blocking(move || {
+        everything::copy_path_unique_progress(&job_id, &src, &dest, &|progress| {
+            let _ = app.emit("copy-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn path_is_dir(path: String) -> bool {
     everything::is_dir_path(&path)
 }
@@ -663,6 +704,7 @@ pub fn run() {
             everything_search,
             copy_file_unique,
             copy_path_unique,
+            copy_path_progress,
             path_is_dir,
             watch_vault,
             open_chm,

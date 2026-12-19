@@ -231,18 +231,105 @@ pub fn search(query: &str, max: u32) -> Result<EverythingResult, String> {
     }
 }
 
-/// 复制文件到目标路径；目标已存在时自动加 -1/-2 后缀，返回实际落盘路径。
-pub fn copy_file_unique(src: &str, dest: &str) -> Result<String, String> {
-    let src_p = Path::new(src);
-    if !src_p.is_file() {
-        return Err(format!("源文件不存在或不是文件：{}", src));
+/// 复制进度事件（后端事件推送前端）：拖入大文件夹时给直观进度，
+/// 不再是复制中毫无显示、用户以为没动静又去删除撞上占用。
+#[derive(Serialize, Clone)]
+pub struct CopyProgress {
+    pub job_id: String,
+    pub phase: String, // scanning | copying | done | failed
+    pub src: String,
+    pub dest: String,          // 实际落盘目标（同名加后缀后的路径）
+    pub current_file: String,  // 正在复制的文件名（相对源根）
+    pub copied_bytes: u64,
+    pub total_bytes: u64,
+    pub copied_files: u64,
+    pub total_files: u64,
+    pub percent: f64,
+    pub speed_bps: f64,
+    pub failures: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct CopyOutcome {
+    pub path: String,
+    pub total_bytes: u64,
+    pub total_files: u64,
+    pub copied_bytes: u64,
+    pub copied_files: u64,
+    pub failures: Vec<String>,
+}
+
+struct CopyState {
+    job_id: String,
+    src: String,
+    dest: String,
+    total_bytes: u64,
+    total_files: u64,
+    copied_bytes: u64,
+    copied_files: u64,
+    current_file: String,
+    failures: Vec<String>,
+    started: std::time::Instant,
+    last_emit: std::time::Instant,
+}
+
+impl CopyState {
+    fn emit(&mut self, phase: &str, cb: &dyn Fn(CopyProgress), force: bool) {
+        // 节流：最多约 10 次/秒，避免大批量小文件把事件通道刷爆；
+        // 阶段切换与完成/失败强制发，前端不会停在旧进度。
+        if !force && self.last_emit.elapsed() < std::time::Duration::from_millis(100) {
+            return;
+        }
+        self.last_emit = std::time::Instant::now();
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let percent = if self.total_bytes > 0 {
+            (self.copied_bytes as f64 / self.total_bytes as f64 * 100.0).min(100.0)
+        } else if self.total_files > 0 {
+            (self.copied_files as f64 / self.total_files as f64 * 100.0).min(100.0)
+        } else if phase == "done" {
+            100.0
+        } else {
+            0.0
+        };
+        cb(CopyProgress {
+            job_id: self.job_id.clone(),
+            phase: phase.to_string(),
+            src: self.src.clone(),
+            dest: self.dest.clone(),
+            current_file: self.current_file.clone(),
+            copied_bytes: self.copied_bytes,
+            total_bytes: self.total_bytes,
+            copied_files: self.copied_files,
+            total_files: self.total_files,
+            percent,
+            speed_bps: if elapsed > 0.05 {
+                self.copied_bytes as f64 / elapsed
+            } else {
+                0.0
+            },
+            failures: self.failures.clone(),
+        });
     }
-    let dest_p = PathBuf::from(dest);
-    if let Some(parent) = dest_p.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+}
+
+/// 同名自动加 -1/-2 后缀，返回实际目标路径（不覆盖已有文件）。
+fn unique_target(dest_p: &Path) -> PathBuf {
+    if !dest_p.exists() {
+        return dest_p.to_path_buf();
     }
-    let mut target = dest_p.clone();
-    if target.exists() {
+    let parent = dest_p.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    if dest_p.is_dir() {
+        let name = dest_p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "folder".into());
+        for i in 1..1000 {
+            let cand = parent.join(format!("{}-{}", name, i));
+            if !cand.exists() {
+                return cand;
+            }
+        }
+    } else {
         let stem = dest_p
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -251,85 +338,238 @@ pub fn copy_file_unique(src: &str, dest: &str) -> Result<String, String> {
             .extension()
             .map(|s| format!(".{}", s.to_string_lossy()))
             .unwrap_or_default();
-        let parent = dest_p.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         for i in 1..1000 {
             let cand = parent.join(format!("{}-{}{}", stem, i, ext));
             if !cand.exists() {
-                target = cand;
-                break;
+                return cand;
             }
         }
     }
-    fs::copy(src_p, &target).map_err(|e| format!("复制失败：{}", e))?;
-    Ok(target.to_string_lossy().to_string())
+    dest_p.to_path_buf()
 }
 
-pub fn is_dir_path(path: &str) -> bool {
-    Path::new(path).is_dir()
-}
-
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest).map_err(|e| format!("创建文件夹失败 {}：{}", dest.display(), e))?;
-    let entries =
-        fs::read_dir(src).map_err(|e| format!("读取文件夹失败 {}：{}", src.display(), e))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let from = entry.path();
-        let to = dest.join(entry.file_name());
-        let ft = entry
-            .file_type()
-            .map_err(|e| format!("{}：{}", from.display(), e))?;
-        if ft.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            fs::copy(&from, &to)
-                .map_err(|e| format!("复制失败 {}：{}", from.display(), e))?;
+/// 预扫描：统计总文件数与总字节，进度百分比才有分母。
+/// 只读目录与元数据，不打开文件内容，不锁源文件。
+fn scan_totals(src: &Path, state: &mut CopyState, cb: &dyn Fn(CopyProgress)) {
+    match fs::symlink_metadata(src) {
+        Ok(m) if m.is_dir() => match fs::read_dir(src) {
+            Ok(rd) => {
+                for entry in rd.flatten() {
+                    scan_totals(&entry.path(), state, cb);
+                }
+            }
+            Err(e) => state
+                .failures
+                .push(format!("读取文件夹失败 {}：{}", src.display(), e)),
+        },
+        Ok(m) => {
+            state.total_files += 1;
+            state.total_bytes += m.len();
+            if state.total_files % 200 == 0 {
+                state.current_file = src
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                state.emit("scanning", cb, false);
+            }
         }
+        Err(e) => state
+            .failures
+            .push(format!("读取失败 {}：{}", src.display(), e)),
     }
+}
+
+/// 分块复制单文件（1MiB 一块），每块汇报进度；句柄在本函数内显式
+/// drop 后才算完成，复制完立刻释放，不留占用给随后的删除。
+fn copy_file_chunked(
+    src: &Path,
+    dest: &Path,
+    rel_label: &str,
+    state: &mut CopyState,
+    cb: &dyn Fn(CopyProgress),
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    state.current_file = rel_label.to_string();
+    state.emit("copying", cb, false);
+    let mut input = fs::File::open(src).map_err(|e| format!("打开源文件失败：{}", e))?;
+    let mut output = fs::File::create(dest).map_err(|e| format!("创建目标文件失败：{}", e))?;
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = input
+            .read(&mut buf)
+            .map_err(|e| format!("读取失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        output
+            .write_all(&buf[..n])
+            .map_err(|e| format!("写入失败：{}", e))?;
+        state.copied_bytes += n as u64;
+        state.emit("copying", cb, false);
+    }
+    output.flush().map_err(|e| format!("写入失败：{}", e))?;
+    // 保留源文件权限（与 fs::copy 行为一致，如只读属性）
+    if let Ok(m) = fs::metadata(src) {
+        let _ = fs::set_permissions(dest, m.permissions());
+    }
+    drop(output);
+    drop(input);
+    state.copied_files += 1;
+    state.emit("copying", cb, false);
     Ok(())
 }
 
-/// 复制文件或整个文件夹到目标路径（外部拖入用）；同名自动加 -1/-2 后缀，
-/// 不覆盖。源是文件夹且目标落在源自身/子级时拒绝，避免自己复制自己。
-pub fn copy_path_unique(src: &str, dest: &str) -> Result<String, String> {
-    let src_p = Path::new(src);
-    if src_p.is_file() {
-        return copy_file_unique(src, dest);
+fn copy_tree_progress(
+    src: &Path,
+    dest: &Path,
+    rel_prefix: &str,
+    state: &mut CopyState,
+    cb: &dyn Fn(CopyProgress),
+) {
+    let md = match fs::symlink_metadata(src) {
+        Ok(m) => m,
+        Err(e) => {
+            state
+                .failures
+                .push(format!("读取失败 {}：{}", src.display(), e));
+            return;
+        }
+    };
+    if md.is_dir() {
+        if let Err(e) = fs::create_dir_all(dest) {
+            state
+                .failures
+                .push(format!("创建文件夹失败 {}：{}", dest.display(), e));
+            return;
+        }
+        match fs::read_dir(src) {
+            Ok(rd) => {
+                for entry in rd {
+                    match entry {
+                        Ok(entry) => {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            let rel = if rel_prefix.is_empty() {
+                                name.clone()
+                            } else {
+                                format!("{}/{}", rel_prefix, name)
+                            };
+                            copy_tree_progress(
+                                &entry.path(),
+                                &dest.join(&name),
+                                &rel,
+                                state,
+                                cb,
+                            );
+                        }
+                        Err(e) => state.failures.push(format!("读取目录项失败：{}", e)),
+                    }
+                }
+            }
+            Err(e) => state
+                .failures
+                .push(format!("读取文件夹失败 {}：{}", src.display(), e)),
+        }
+    } else {
+        // 单个文件失败不中断整批：记入失败明细，继续复制其余文件
+        if let Err(e) = copy_file_chunked(src, dest, rel_prefix, state, cb) {
+            state
+                .failures
+                .push(format!("复制失败 {}：{}", src.display(), e));
+            state.emit("copying", cb, false);
+        }
     }
-    if !src_p.is_dir() {
+}
+
+/// 复制文件或整个文件夹到目标路径并汇报进度（外部拖入 / Everything 导入用）；
+/// 同名自动加 -1/-2 后缀，不覆盖。源是文件夹且目标落在源自身/子级时拒绝。
+pub fn copy_path_unique_progress(
+    job_id: &str,
+    src: &str,
+    dest: &str,
+    cb: &dyn Fn(CopyProgress),
+) -> Result<CopyOutcome, String> {
+    let src_p = Path::new(src);
+    if !src_p.exists() {
         return Err(format!("源路径不存在：{}", src));
     }
     let dest_p = PathBuf::from(dest);
-    // 防自复制：目标等于源、或在源的子级里（源在知识库内往自己里面拖）
-    let src_canon = fs::canonicalize(src_p).unwrap_or_else(|_| src_p.to_path_buf());
-    if let Some(parent) = dest_p.parent() {
-        if let Ok(parent_canon) = fs::canonicalize(parent) {
-            let dest_abs = parent_canon.join(dest_p.file_name().unwrap_or_default());
-            if dest_abs == src_canon || dest_abs.starts_with(&src_canon) {
-                return Err("不能把文件夹复制到它自己里面".into());
+    if src_p.is_dir() {
+        // 防自复制：目标等于源、或在源的子级里（源在知识库内往自己里面拖）
+        let src_canon = fs::canonicalize(src_p).unwrap_or_else(|_| src_p.to_path_buf());
+        if let Some(parent) = dest_p.parent() {
+            if let Ok(parent_canon) = fs::canonicalize(parent) {
+                let dest_abs = parent_canon.join(dest_p.file_name().unwrap_or_default());
+                if dest_abs == src_canon || dest_abs.starts_with(&src_canon) {
+                    return Err("不能把文件夹复制到它自己里面".into());
+                }
             }
         }
     }
     if let Some(parent) = dest_p.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let name = dest_p
+    let target = unique_target(&dest_p);
+    let mut state = CopyState {
+        job_id: job_id.to_string(),
+        src: src.to_string(),
+        dest: target.to_string_lossy().to_string(),
+        total_bytes: 0,
+        total_files: 0,
+        copied_bytes: 0,
+        copied_files: 0,
+        current_file: String::new(),
+        failures: Vec::new(),
+        started: std::time::Instant::now(),
+        last_emit: std::time::Instant::now() - std::time::Duration::from_secs(1),
+    };
+    state.emit("scanning", cb, true);
+    scan_totals(src_p, &mut state, cb);
+    state.started = std::time::Instant::now(); // 速度只算复制阶段，不含扫描
+    state.emit("copying", cb, true);
+    let root_label = src_p
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "folder".into());
-    let parent = dest_p.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let mut target = dest_p.clone();
-    if target.exists() {
-        for i in 1..1000 {
-            let cand = parent.join(format!("{}-{}", name, i));
-            if !cand.exists() {
-                target = cand;
-                break;
+        .unwrap_or_default();
+    copy_tree_progress(src_p, &target, &root_label, &mut state, cb);
+    let outcome = CopyOutcome {
+        path: target.to_string_lossy().to_string(),
+        total_bytes: state.total_bytes,
+        total_files: state.total_files,
+        copied_bytes: state.copied_bytes,
+        copied_files: state.copied_files,
+        failures: state.failures.clone(),
+    };
+    if outcome.copied_files == 0 && outcome.total_files > 0 {
+        state.emit("failed", cb, true);
+        return Err(format!(
+            "复制失败：{}",
+            if outcome.failures.is_empty() {
+                "未知原因".to_string()
+            } else {
+                outcome.failures.join("；")
             }
-        }
+        ));
     }
-    copy_dir_recursive(src_p, &target)?;
-    Ok(target.to_string_lossy().to_string())
+    state.current_file = String::new();
+    state.emit("done", cb, true);
+    Ok(outcome)
+}
+
+/// 复制文件到目标路径；目标已存在时自动加 -1/-2 后缀，返回实际落盘路径。
+pub fn copy_file_unique(src: &str, dest: &str) -> Result<String, String> {
+    copy_path_unique_progress("", src, dest, &|_| {}).map(|o| o.path)
+}
+
+pub fn is_dir_path(path: &str) -> bool {
+    Path::new(path).is_dir()
+}
+
+/// 复制文件或整个文件夹到目标路径（无进度版，保留兼容）。
+pub fn copy_path_unique(src: &str, dest: &str) -> Result<String, String> {
+    copy_path_unique_progress("", src, dest, &|_| {}).map(|o| o.path)
 }
 
 #[cfg(windows)]
