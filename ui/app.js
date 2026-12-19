@@ -690,7 +690,7 @@ function fileMenu(ev, e) {
   showMenu(ev, [
     ["打开", () => openFile(e)],
     ["重命名", () => renameEntry(e)],
-    ["在资源管理器中显示", async () => { try { await T.opener.revealItemInDir(e.path); } catch (err) { toast("" + err); } }],
+    ["在资源管理器中显示", async () => { try { await invoke("reveal_in_explorer", { path: e.path }); } catch (err) { toast("" + err); } }],
     ["删除", () => deleteEntry(e, false)]
   ]);
 }
@@ -774,7 +774,7 @@ async function openFile(entry) {
     // Canvas 白板/.base/二进制等暂不支持预览编辑：只提示并定位，绝不以空内容打开再保存覆盖原文件
     const kind = /\.canvas$/i.test(entry.name) ? "Canvas 白板" : /\.base$/i.test(entry.name) ? "Bases 数据库" : "此类型文件";
     toast(kind + "「" + entry.name + "」暂不支持在知屿内打开（后续支持），原文件未改动，已在资源管理器中显示");
-    try { await T.opener.revealItemInDir(entry.path); } catch (e) {}
+    try { await invoke("reveal_in_explorer", { path: entry.path }); } catch (e) {}
     return;
   }
   let content = "";
@@ -1915,12 +1915,12 @@ function everythingRow(item) {
     e.stopPropagation();
     const act = btn.dataset.act;
     try {
-      if (act === "open") await T.opener.openPath(item.path);
-      else if (act === "reveal") await T.opener.revealItemInDir(item.path);
+      if (act === "open") await invoke("open_with_system", { path: item.path });
+      else if (act === "reveal") await invoke("reveal_in_explorer", { path: item.path });
       else if (act === "import") await importEverythingToNote(item);
     } catch (err) { toast("操作失败：" + err); }
   });
-  d.ondblclick = async () => { if (justDragged()) return; try { await T.opener.openPath(item.path); } catch (err) { toast("" + err); } };
+  d.ondblclick = async () => { if (justDragged()) return; try { await invoke("open_with_system", { path: item.path }); } catch (err) { toast("" + err); } };
   return d;
 }
 const isAttachmentName = (name) => !/\.(md|markdown|txt)$/i.test(name);
@@ -2354,7 +2354,7 @@ async function openChm(entry) {
   } catch (e) {
     // 解包失败回退系统 hh.exe 打开，如实提示
     toast("应用内解包失败（" + e + "），改用系统帮助查看器打开");
-    try { await T.opener.openPath(entry.path); }
+    try { await invoke("open_with_system", { path: entry.path }); }
     catch (err) { toast("系统打开也失败：" + err); }
   }
 }
@@ -2421,7 +2421,7 @@ function bindChm() {
   $("#chmIndexBtn").onclick = () => { chmNavMode = "index"; renderChmNav(); };
   $("#chmSystem").onclick = async () => {
     const t = cur(); if (!t) return;
-    try { await T.opener.openPath(t.path); } catch (e) { toast("系统打开失败：" + e); }
+    try { await invoke("open_with_system", { path: t.path }); } catch (e) { toast("系统打开失败：" + e); }
   };
   $("#chmSearch").addEventListener("keydown", (e) => {
     if (e.key === "Enter") chmSearch(e.target.value);
