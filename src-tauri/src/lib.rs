@@ -111,12 +111,348 @@ fn rename_path(from: String, to: String) -> Result<(), String> {
 
 #[tauri::command]
 fn delete_path(path: String) -> Result<(), String> {
+    // 移入 Windows 回收站（可还原）；失败把原因原样返回前端提示，不再静默
     let p = PathBuf::from(&path);
-    if p.is_dir() {
-        fs::remove_dir_all(&p).map_err(|e| e.to_string())
-    } else {
-        fs::remove_file(&p).map_err(|e| e.to_string())
+    if !p.exists() {
+        return Ok(());
     }
+    trash::delete(&p).map_err(|e| format!("移入回收站失败：{}", e))
+}
+
+/* ---------- 知识库监听（轮询快照比对，防抖在前端） ---------- */
+static WATCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn snapshot(root: &Path, dir: &Path, map: &mut std::collections::HashMap<String, (u64, u128, bool)>, depth: usize) {
+    if depth > 12 || map.len() > 20000 {
+        return;
+    }
+    let rd = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue; // .obsidian/.git/.trash 不监听不打扰
+        }
+        let is_dir = p.is_dir();
+        let (size, mtime) = match e.metadata() {
+            Ok(m) => {
+                let mt = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                (m.len(), mt)
+            }
+            Err(_) => (0, 0),
+        };
+        map.insert(rel_of(root, &p), (size, mtime, is_dir));
+        if is_dir {
+            snapshot(root, &p, map, depth + 1);
+        }
+    }
+}
+
+#[tauri::command]
+fn watch_vault(app: tauri::AppHandle, root: String) {
+    use std::sync::atomic::Ordering;
+    use tauri::Emitter;
+    let gen = WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        let root_p = PathBuf::from(&root);
+        let mut prev = std::collections::HashMap::new();
+        snapshot(&root_p, &root_p, &mut prev, 0);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            if WATCH_GEN.load(Ordering::SeqCst) != gen {
+                return; // 已切换知识库，旧监听退出
+            }
+            if !root_p.is_dir() {
+                continue;
+            }
+            let mut cur = std::collections::HashMap::new();
+            snapshot(&root_p, &root_p, &mut cur, 0);
+            if cur != prev {
+                prev = cur;
+                let _ = app.emit("vault-changed", root.clone());
+            }
+        }
+    });
+}
+
+/* ---------- CHM 查看：hh.exe 解包到临时缓存，应用内渲染 ---------- */
+#[derive(Serialize)]
+struct ChmItem {
+    name: String,
+    local: String,
+    level: usize,
+}
+
+#[derive(Serialize)]
+struct ChmInfo {
+    dir: String,
+    home: String,
+    toc: Vec<ChmItem>,
+    index: Vec<ChmItem>,
+}
+
+fn decode_maybe_gbk(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => encoding_rs::GBK.decode(bytes).0.into_owned(),
+    }
+}
+
+fn parse_sitemap(path: &Path) -> Vec<ChmItem> {
+    // 解析 .hhc/.hhk（HTML sitemap）：OBJECT 里的 Name/Local 参数，UL 嵌套算层级
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(_) => return Vec::new(),
+    };
+    let text = decode_maybe_gbk(&bytes);
+    let lower = text.to_lowercase();
+    let mut items = Vec::new();
+    let mut level: i32 = 0;
+    let mut pos = 0usize;
+    let param = |chunk: &str, key: &str| -> Option<String> {
+        let cl = chunk.to_lowercase();
+        let pat = format!("name=\"{}\"", key);
+        let at = cl.find(&pat)?;
+        let rest = &chunk[at + pat.len()..];
+        let v = rest.to_lowercase().find("value=\"")?;
+        let rest = &rest[v + 7..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_string())
+    };
+    while pos < text.len() {
+        let next_ul = lower[pos..].find("<ul").map(|i| pos + i);
+        let next_close = lower[pos..].find("</ul>").map(|i| pos + i);
+        let next_obj = lower[pos..].find("<object").map(|i| pos + i);
+        let mut cands: Vec<(usize, u8)> = Vec::new();
+        if let Some(i) = next_ul { cands.push((i, 0)); }
+        if let Some(i) = next_close { cands.push((i, 1)); }
+        if let Some(i) = next_obj { cands.push((i, 2)); }
+        if cands.is_empty() { break; }
+        cands.sort();
+        let (at, kind) = cands[0];
+        match kind {
+            0 => { level += 1; pos = at + 3; }
+            1 => { level = (level - 1).max(0); pos = at + 5; }
+            _ => {
+                let end = lower[at..].find("</object>").map(|i| at + i + 9).unwrap_or(text.len());
+                let chunk = &text[at..end];
+                if let Some(name) = param(chunk, "name") {
+                    let local = param(chunk, "local").unwrap_or_default().replace('\\', "/");
+                    items.push(ChmItem {
+                        name,
+                        local,
+                        level: (level - 1).max(0) as usize,
+                    });
+                }
+                pos = end;
+            }
+        }
+    }
+    items
+}
+
+fn find_file_ci(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
+    // 在解包目录（两层内）找指定扩展名文件
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if depth < 2 { stack.push((p, depth + 1)); }
+                } else {
+                    let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if exts.contains(&ext.as_str()) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn open_chm(path: String) -> Result<ChmInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || open_chm_blocking(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open_chm_blocking(path: &str) -> Result<ChmInfo, String> {
+    let src = PathBuf::from(path);
+    if !src.is_file() {
+        return Err(format!("CHM 文件不存在：{}", path));
+    }
+    // 缓存目录按路径+大小+修改时间命名，源文件变了自动重新解包
+    let meta = fs::metadata(&src).map_err(|e| e.to_string())?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in path.bytes().chain(meta.len().to_le_bytes()).chain(mtime.to_le_bytes()) {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let cache = std::env::temp_dir()
+        .join("islenote-chm")
+        .join(format!("{:016x}", hash));
+    let stamp = cache.join(".islenote-stamp");
+    if !stamp.exists() {
+        let _ = fs::remove_dir_all(&cache);
+        fs::create_dir_all(&cache).map_err(|e| format!("建解包缓存目录失败：{}", e))?;
+        // Windows 自带 hh.exe 解包；非 Windows 无此工具，直接报错走系统打开回退
+        #[cfg(windows)]
+        {
+            let hh = PathBuf::from(r"C:\Windows\hh.exe");
+            if !hh.exists() {
+                return Err("系统没有 hh.exe（Windows 帮助查看器），无法解包".to_string());
+            }
+            let mut cmd = Command::new(&hh);
+            cmd.arg("-decompile").arg(&cache).arg(&src);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            }
+            let out = cmd.output().map_err(|e| format!("运行 hh.exe 解包失败：{}", e))?;
+            if find_file_ci(&cache, &["htm", "html", "hhc", "hhk"]).is_none() {
+                return Err(format!(
+                    "hh.exe 解包后没有找到页面（退出码 {:?}），该 CHM 可能损坏或加密",
+                    out.status.code()
+                ));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("当前系统没有 hh.exe，无法解包 CHM".to_string());
+        }
+        let _ = fs::write(&stamp, "ok");
+    }
+    let toc = find_file_ci(&cache, &["hhc"]).map(|p| parse_sitemap(&p)).unwrap_or_default();
+    let index = find_file_ci(&cache, &["hhk"]).map(|p| parse_sitemap(&p)).unwrap_or_default();
+    // 首页：.hhp 的 Default topic > 目录第一项 > index/default 页 > 第一个页面
+    let mut home = String::new();
+    if let Some(hhp) = find_file_ci(&cache, &["hhp"]) {
+        if let Ok(bytes) = fs::read(&hhp) {
+            let text = decode_maybe_gbk(&bytes);
+            for line in text.lines() {
+                let l = line.trim();
+                if l.to_lowercase().starts_with("default topic=") {
+                    home = l[14..].trim().replace('\\', "/");
+                    break;
+                }
+            }
+        }
+    }
+    if home.is_empty() {
+        if let Some(first) = toc.iter().find(|i| !i.local.is_empty()) {
+            home = first.local.clone();
+        }
+    }
+    if home.is_empty() || !cache.join(&home).exists() {
+        for cand in ["index.htm", "index.html", "default.htm", "default.html", "main.htm"] {
+            if cache.join(cand).exists() {
+                home = cand.to_string();
+                break;
+            }
+        }
+    }
+    if home.is_empty() {
+        if let Some(p) = find_file_ci(&cache, &["htm", "html"]) {
+            home = rel_of(&cache, &p);
+        }
+    }
+    Ok(ChmInfo {
+        dir: cache.to_string_lossy().to_string(),
+        home,
+        toc,
+        index,
+    })
+}
+
+#[derive(Serialize)]
+struct ChmHit {
+    local: String,
+    title: String,
+    snippet: String,
+}
+
+#[tauri::command]
+async fn chm_search(dir: String, query: String) -> Result<Vec<ChmHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(&dir);
+        let needle = query.trim().to_lowercase();
+        let mut hits = Vec::new();
+        if needle.is_empty() {
+            return hits;
+        }
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            if hits.len() >= 100 {
+                break;
+            }
+            if let Ok(rd) = fs::read_dir(&d) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                        continue;
+                    }
+                    let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if !["htm", "html"].contains(&ext.as_str()) {
+                        continue;
+                    }
+                    if let Ok(bytes) = fs::read(&p) {
+                        let raw = decode_maybe_gbk(&bytes);
+                        // 去标签与脚本/样式后搜正文
+                        let mut text = String::with_capacity(raw.len());
+                        let mut in_tag = false;
+                        for ch in raw.chars() {
+                            match ch {
+                                '<' => in_tag = true,
+                                '>' => { in_tag = false; text.push(' '); }
+                                _ => if !in_tag { text.push(ch) },
+                            }
+                        }
+                        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if let Some(at) = text.to_lowercase().find(&needle) {
+                            let start = text[..at].char_indices().rev().nth(40).map(|(i, _)| i).unwrap_or(0);
+                            let end = text[at..].char_indices().nth(120).map(|(i, _)| at + i).unwrap_or(text.len());
+                            let title = raw
+                                .to_lowercase()
+                                .find("<title>")
+                                .and_then(|a| raw[a + 7..].to_lowercase().find("</title>").map(|b| raw[a + 7..a + 7 + b].trim().to_string()))
+                                .filter(|t| !t.is_empty())
+                                .unwrap_or_else(|| p.file_name().unwrap_or_default().to_string_lossy().to_string());
+                            hits.push(ChmHit {
+                                local: rel_of(&root, &p),
+                                title,
+                                snippet: text[start..end].to_string(),
+                            });
+                            if hits.len() >= 100 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        hits
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -328,6 +664,9 @@ pub fn run() {
             copy_file_unique,
             copy_path_unique,
             path_is_dir,
+            watch_vault,
+            open_chm,
+            chm_search,
             exit_app
         ])
         .run(tauri::generate_context!())
