@@ -233,6 +233,7 @@ function renderTree() {
           draggingEverything = null;
           dropEverythingOnFolder(item, e.rel);
         });
+        bindTreeDrag(row, e);
         box.appendChild(row);
         if (open) render(e.children, depth + 1);
       } else {
@@ -240,12 +241,97 @@ function renderTree() {
         row.innerHTML = `<span class="chev"></span><span class="badge" style="background:${settings.colorIcons ? b.color : "#6e6e6e"}">${b.label}</span><span>${esc(e.name)}</span>`;
         row.onclick = () => openFile(e);
         row.oncontextmenu = (ev) => { ev.preventDefault(); fileMenu(ev, e); };
+        bindTreeDrag(row, e);
         box.appendChild(row);
       }
     }
   };
   render(tree, 0);
 }
+
+/* ---------- 树内拖拽移动 ---------- */
+let draggingTree = null; // {rel,name,is_dir,path}
+function normRel(rel) {
+  const out = [];
+  for (const seg of rel.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") out.pop(); else out.push(seg);
+  }
+  return out.join("/");
+}
+function canDropTree(entry, targetDir) {
+  if (!entry) return false;
+  if (dirOf(entry.rel) === targetDir) return false;               // 已在该目录
+  if (entry.is_dir && (targetDir === entry.rel || targetDir.startsWith(entry.rel + "/"))) return false; // 防环
+  return true;
+}
+async function fixRefsAfterMove(entry, newRel) {
+  // 修正被移动笔记内部的相对路径引用（图片/附件/链接）
+  const moved = flatFiles.filter(f => entry.is_dir
+    ? f.rel.startsWith(entry.rel + "/") : f.rel === entry.rel);
+  for (const f of moved) {
+    if (!/\.(md|markdown|txt)$/i.test(f.name)) continue;
+    const fNewRel = newRel + f.rel.slice(entry.rel.length);
+    let content;
+    try { content = await invoke("read_text", { path: joinPath(settings.vault, fNewRel) }); } catch (e) { continue; }
+    const fixed = content.replace(/(!?\[[^\]]*\]\()([^)\s]+)(\))/g, (m, pre, target, post) => {
+      if (/^(https?:|data:|#|\/|[a-zA-Z]:)/i.test(target)) return m;
+      let abs = normRel((dirOf(f.rel) ? dirOf(f.rel) + "/" : "") + decodeURIComponent(target));
+      if (abs === entry.rel || abs.startsWith(entry.rel + "/")) abs = newRel + abs.slice(entry.rel.length);
+      return pre + relFromTo(dirOf(fNewRel), abs) + post;
+    });
+    if (fixed !== content) await invoke("write_text", { path: joinPath(settings.vault, fNewRel), content: fixed });
+  }
+}
+async function moveTreeEntry(entry, targetDir) {
+  if (!canDropTree(entry, targetDir)) return;
+  const newRel = (targetDir ? targetDir + "/" : "") + entry.name;
+  try {
+    await invoke("rename_path", { from: entry.path, to: joinPath(settings.vault, newRel) });
+  } catch (e) { toast("移动失败：" + e); return; }
+  await fixRefsAfterMove(entry, newRel);
+  for (const t of tabs) {
+    if (t.rel === entry.rel || t.rel.startsWith(entry.rel + "/")) {
+      t.rel = newRel + t.rel.slice(entry.rel.length);
+      t.path = joinPath(settings.vault, t.rel);
+      try { t.content = await invoke("read_text", { path: t.path }); } catch (e) {}
+    }
+  }
+  const remap = (r) => (r === entry.rel || r.startsWith(entry.rel + "/")) ? newRel + r.slice(entry.rel.length) : r;
+  const exp = [...expanded].map(remap); expanded.clear(); exp.forEach(r => expanded.add(r));
+  if (targetDir) expanded.add(targetDir);
+  selectedDir = remap(selectedDir);
+  localStorage.setItem("islenote-expanded", JSON.stringify([...expanded]));
+  await loadTree(); renderTabs(); showActive();
+  toast(`已移动到 ${targetDir || "知识库根目录"}：${entry.name}`);
+}
+function bindTreeDrag(row, e) {
+  row.draggable = true;
+  row.addEventListener("dragstart", (ev) => {
+    draggingTree = e;
+    ev.dataTransfer.effectAllowed = "move";
+    ev.dataTransfer.setData("text/plain", e.rel);
+    row.classList.add("dragging");
+  });
+  row.addEventListener("dragend", () => { draggingTree = null; clearDropTargets(); row.classList.remove("dragging"); });
+  const targetDir = e.is_dir ? e.rel : dirOf(e.rel);
+  row.addEventListener("dragover", (ev) => {
+    if (draggingEverything && e.is_dir) return; // Everything 拖放由文件夹行原逻辑处理
+    if (!draggingTree || !canDropTree(draggingTree, targetDir)) return;
+    ev.preventDefault(); ev.stopPropagation();
+    ev.dataTransfer.dropEffect = "move";
+    $$(".trow.dropTarget").forEach(x => { if (x !== row) x.classList.remove("dropTarget"); });
+    row.classList.add("dropTarget");
+  });
+  row.addEventListener("dragleave", () => row.classList.remove("dropTarget"));
+  row.addEventListener("drop", (ev) => {
+    if (!draggingTree) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const entry = draggingTree; draggingTree = null; clearDropTargets();
+    moveTreeEntry(entry, targetDir);
+  });
+}
+
 function showMenu(ev, items) {
   const m = $("#ctxMenu"); m.innerHTML = "";
   for (const [label, fn] of items) {
@@ -259,8 +345,8 @@ function showMenu(ev, items) {
 document.addEventListener("click", (e) => { if (!e.target.closest("#ctxMenu")) $("#ctxMenu").classList.add("hidden"); });
 function folderMenu(ev, e) {
   showMenu(ev, [
-    ["在此新建笔记", () => { selectedDir = e.rel; newNote(); }],
-    ["新建子文件夹", () => { selectedDir = e.rel; newFolder(); }],
+    ["在此新建笔记", () => newNote(null, e.rel)],
+    ["新建子文件夹", () => newFolder(e.rel)],
     ["重命名", () => renameEntry(e)],
     ["换颜色", () => {
       const c = PALETTE12[Math.floor(Math.random() * PALETTE12.length)];
@@ -298,27 +384,27 @@ async function renameEntry(e) {
     await loadTree(); renderTabs(); showActive();
   } catch (err) { toast("重命名失败：" + err); }
 }
-async function newNote(template) {
+async function newNote(template, dir = "") {
   if (!settings.vault) return pickVault();
-  const name = await askPrompt("新建笔记", "未命名笔记", { label: "笔记名称（不用写 .md）", confirmText: "创建" });
+  const name = await askPrompt("新建笔记", "未命名笔记", { label: `笔记名称（不用写 .md）· 位置：${dir || "知识库根目录"}`, confirmText: "创建" });
   if (!name) return;
-  const rel = (selectedDir ? selectedDir + "/" : "") + name.replace(/\.md$/i, "") + ".md";
+  const rel = (dir ? dir + "/" : "") + name.replace(/\.md$/i, "") + ".md";
   const content = template || `# ${name}\n\n`;
   try {
     if (await invoke("path_exists", { path: joinPath(settings.vault, rel) })) return toast("同名笔记已存在");
     await invoke("write_text", { path: joinPath(settings.vault, rel), content });
-    if (selectedDir) expanded.add(selectedDir);
+    if (dir) expanded.add(dir);
     await loadTree();
     openFile(flatFiles.find(f => f.rel === rel));
   } catch (e) { toast("新建失败：" + e); }
 }
-async function newFolder() {
+async function newFolder(dir = "") {
   if (!settings.vault) return pickVault();
-  const name = await askPrompt("新建文件夹", "新建文件夹", { label: "文件夹名称（可多级，如 OSPF/邻居状态）", confirmText: "创建" });
+  const name = await askPrompt("新建文件夹", "新建文件夹", { label: `文件夹名称（可多级，如 OSPF/邻居状态）· 位置：${dir || "知识库根目录"}`, confirmText: "创建" });
   if (!name) return;
-  const rel = (selectedDir ? selectedDir + "/" : "") + name;
+  const rel = (dir ? dir + "/" : "") + name;
   await invoke("create_dir", { path: joinPath(settings.vault, rel) });
-  expanded.add(rel); if (selectedDir) expanded.add(selectedDir);
+  expanded.add(rel); if (dir) expanded.add(dir);
   await loadTree(); toast("已创建文件夹 " + rel);
 }
 
@@ -1041,16 +1127,22 @@ async function firstRunSetup() {
 
 /* ---------- 关闭窗口：退出 / 最小化到托盘 ---------- */
 let allowRealClose = false;
+async function exitApp(win) {
+  allowRealClose = true;
+  try { await invoke("exit_app"); return; } catch (e) { /* 旧后端无此命令时退回关窗口 */ }
+  try { if (T && T.process && T.process.exit) { await T.process.exit(0); return; } } catch (e) {}
+  if (win) win.close();
+}
 async function requestClose(win) {
   const act = settings.closeAction || "ask";
-  if (act === "exit") { allowRealClose = true; win.close(); return; }
+  if (act === "exit") { exitApp(win); return; }
   if (act === "tray") { await win.hide(); toast("已最小化到后台，点系统托盘幼鸟图标打开"); return; }
   const r = await showAppDialog({
     title: "关闭知屿 IsleNote",
     message: "退出程序，还是最小化到后台（系统托盘）？最小化后点托盘幼鸟图标可直接打开主界面。之后可在设置「关闭窗口时」里改默认行为。",
     confirmText: "退出程序", extraText: "最小化到后台", cancelText: "取消"
   });
-  if (r === true) { allowRealClose = true; win.close(); }
+  if (r === true) { exitApp(win); }
   else if (r === "extra") { await win.hide(); toast("已最小化到后台，点系统托盘幼鸟图标打开"); }
 }
 
@@ -1062,8 +1154,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.3.2。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.2") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.3.3。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.3") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1226,7 +1318,21 @@ function bindEvents() {
     filesAct.addEventListener("dragleave", () => { clearTimeout(hoverSwitchTimer); hoverSwitchTimer = null; });
   }
   // 文件夹树空白处放下 = 进知识库根目录（附件进 assets）
+  $("#tree").addEventListener("dragover", (e) => {
+    if (draggingTree && !e.target.closest(".trow") && canDropTree(draggingTree, "")) {
+      e.preventDefault(); e.dataTransfer.dropEffect = "move";
+      $("#tree").classList.add("dropRoot");
+    }
+  });
+  $("#tree").addEventListener("dragleave", (e) => { if (e.target.id === "tree") $("#tree").classList.remove("dropRoot"); });
   $("#tree").addEventListener("drop", (e) => {
+    $("#tree").classList.remove("dropRoot");
+    if (draggingTree && !e.target.closest(".trow")) {
+      e.preventDefault(); e.stopPropagation();
+      const entry = draggingTree; draggingTree = null; clearDropTargets();
+      moveTreeEntry(entry, "");
+      return;
+    }
     const item = draggedEverythingItem(e);
     if (!item || e.target.closest(".trow")) return;
     e.preventDefault(); e.stopPropagation();
@@ -1314,7 +1420,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.2 启动");
+  log("知屿 IsleNote v0.3.3 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
