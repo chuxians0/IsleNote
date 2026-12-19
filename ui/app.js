@@ -205,6 +205,7 @@ function renderTree() {
     for (const e of list) {
       const row = document.createElement("div");
       row.className = "trow" + (tabs[activeTab] && tabs[activeTab].rel === e.rel ? " sel" : "");
+      row.dataset.rel = e.rel; row.dataset.dir = e.is_dir ? "1" : "";
       row.style.paddingLeft = (10 + depth * 16) + "px";
       if (e.is_dir) {
         const open = expanded.has(e.rel);
@@ -212,34 +213,20 @@ function renderTree() {
           `<svg class="folderIcon" viewBox="0 0 24 24" fill="${folderColor(e.rel, depth)}"><path d="M3 5a2 2 0 012-2h4l2 2h8a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>` +
           `<span>${esc(e.name)}</span>`;
         row.onclick = () => {
+          if (justDragged()) return;
           selectedDir = e.rel;
           open ? expanded.delete(e.rel) : expanded.add(e.rel);
           localStorage.setItem("islenote-expanded", JSON.stringify([...expanded]));
           renderTree();
         };
         row.oncontextmenu = (ev) => { ev.preventDefault(); folderMenu(ev, e); };
-        row.addEventListener("dragover", (ev) => {
-          if (!draggingEverything) return;
-          ev.preventDefault(); ev.dataTransfer.dropEffect = "copy";
-          $$(".trow.dropTarget").forEach(x => { if (x !== row) x.classList.remove("dropTarget"); });
-          row.classList.add("dropTarget");
-        });
-        row.addEventListener("dragleave", () => row.classList.remove("dropTarget"));
-        row.addEventListener("drop", (ev) => {
-          const item = draggedEverythingItem(ev);
-          clearDropTargets();
-          if (!item) return;
-          ev.preventDefault(); ev.stopPropagation();
-          draggingEverything = null;
-          dropEverythingOnFolder(item, e.rel);
-        });
         bindTreeDrag(row, e);
         box.appendChild(row);
         if (open) render(e.children, depth + 1);
       } else {
         const b = badgeFor(e.name);
         row.innerHTML = `<span class="chev"></span><span class="badge" style="background:${settings.colorIcons ? b.color : "#6e6e6e"}">${b.label}</span><span>${esc(e.name)}</span>`;
-        row.onclick = () => openFile(e);
+        row.onclick = () => { if (!justDragged()) openFile(e); };
         row.oncontextmenu = (ev) => { ev.preventDefault(); fileMenu(ev, e); };
         bindTreeDrag(row, e);
         box.appendChild(row);
@@ -250,7 +237,6 @@ function renderTree() {
 }
 
 /* ---------- 树内拖拽移动 ---------- */
-let draggingTree = null; // {rel,name,is_dir,path}
 function normRel(rel) {
   const out = [];
   for (const seg of rel.split("/")) {
@@ -305,30 +291,109 @@ async function moveTreeEntry(entry, targetDir) {
   await loadTree(); renderTabs(); showActive();
   toast(`已移动到 ${targetDir || "知识库根目录"}：${entry.name}`);
 }
+/* 指针事件自绘拖拽（不用 HTML5 dragstart：Tauri 窗口默认 dragDropEnabled
+   会拦截 WebView2 的 HTML5 拖拽，真机拖不动；指针事件不受影响） */
+let lastDragEndAt = 0;
+function justDragged() { return Date.now() - lastDragEndAt < 350; }
 function bindTreeDrag(row, e) {
-  row.draggable = true;
-  row.addEventListener("dragstart", (ev) => {
-    draggingTree = e;
-    ev.dataTransfer.effectAllowed = "move";
-    ev.dataTransfer.setData("text/plain", e.rel);
-    row.classList.add("dragging");
-  });
-  row.addEventListener("dragend", () => { draggingTree = null; clearDropTargets(); row.classList.remove("dragging"); });
-  const targetDir = e.is_dir ? e.rel : dirOf(e.rel);
-  row.addEventListener("dragover", (ev) => {
-    if (draggingEverything && e.is_dir) return; // Everything 拖放由文件夹行原逻辑处理
-    if (!draggingTree || !canDropTree(draggingTree, targetDir)) return;
-    ev.preventDefault(); ev.stopPropagation();
-    ev.dataTransfer.dropEffect = "move";
-    $$(".trow.dropTarget").forEach(x => { if (x !== row) x.classList.remove("dropTarget"); });
-    row.classList.add("dropTarget");
-  });
-  row.addEventListener("dragleave", () => row.classList.remove("dropTarget"));
-  row.addEventListener("drop", (ev) => {
-    if (!draggingTree) return;
-    ev.preventDefault(); ev.stopPropagation();
-    const entry = draggingTree; draggingTree = null; clearDropTargets();
-    moveTreeEntry(entry, targetDir);
+  bindPointerDrag(row, { kind: "tree", entry: e, label: e.name });
+}
+function bindPointerDrag(sourceEl, payload) {
+  sourceEl.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || ev.target.closest("button")) return;
+    const startX = ev.clientX, startY = ev.clientY;
+    let dragging = false, ghost = null, drop = null, hoverTimer = null;
+    const clearHi = () => {
+      $$(".trow.dropTarget").forEach(x => x.classList.remove("dropTarget"));
+      $("#tree").classList.remove("dropRoot");
+      $("#editorArea").classList.remove("dropTarget");
+    };
+    const cleanup = () => {
+      document.removeEventListener("pointermove", onMove, true);
+      document.removeEventListener("pointerup", onUp, true);
+      document.removeEventListener("pointercancel", onCancel, true);
+      document.removeEventListener("keydown", onKey, true);
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      if (ghost) ghost.remove();
+      sourceEl.classList.remove("dragging");
+      document.body.classList.remove("ptr-dragging");
+      clearHi();
+    };
+    const targetAt = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el || !el.closest) return null;
+      if (payload.kind === "everything") {
+        const act = el.closest('.act[data-view="files"]');
+        if (act) return { type: "hoverFiles" };
+        if (el.closest("#editorArea")) return { type: "editor" };
+      }
+      const row = el.closest(".trow");
+      if (row && row.dataset.rel !== undefined) {
+        const targetDir = row.dataset.dir ? row.dataset.rel : dirOf(row.dataset.rel);
+        if (payload.kind === "tree") {
+          return canDropTree(payload.entry, targetDir) ? { type: "dir", dir: targetDir, row } : null;
+        }
+        return { type: "dir", dir: targetDir, row };
+      }
+      if (el.closest("#tree")) {
+        if (payload.kind === "tree" && !canDropTree(payload.entry, "")) return null;
+        return { type: "root", dir: "" };
+      }
+      return null;
+    };
+    const onMove = (mv) => {
+      if (!dragging) {
+        if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < 5) return;
+        dragging = true;
+        ghost = document.createElement("div");
+        ghost.className = "dragGhost";
+        ghost.textContent = payload.label;
+        document.body.appendChild(ghost);
+        sourceEl.classList.add("dragging");
+        document.body.classList.add("ptr-dragging");
+      }
+      mv.preventDefault();
+      ghost.style.left = (mv.clientX + 14) + "px";
+      ghost.style.top = (mv.clientY + 16) + "px";
+      // 树内拖到上下边缘自动滚动
+      const treeEl = $("#tree"), tr = treeEl.getBoundingClientRect();
+      if (mv.clientX >= tr.left && mv.clientX <= tr.right) {
+        if (mv.clientY < tr.top + 28) treeEl.scrollTop -= 12;
+        else if (mv.clientY > tr.bottom - 28) treeEl.scrollTop += 12;
+      }
+      drop = targetAt(mv.clientX, mv.clientY);
+      clearHi();
+      if (drop && drop.type === "dir" && drop.row) drop.row.classList.add("dropTarget");
+      else if (drop && drop.type === "root") $("#tree").classList.add("dropRoot");
+      else if (drop && drop.type === "editor") $("#editorArea").classList.add("dropTarget");
+      // Everything 结果拖到「笔记」按钮悬停自动切回文件夹树
+      if (drop && drop.type === "hoverFiles") {
+        if (!hoverTimer) hoverTimer = setTimeout(() => { hoverTimer = null; switchView("files"); }, 350);
+      } else if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      ghost.classList.toggle("noDrop", !drop || drop.type === "hoverFiles");
+    };
+    const finish = (commit) => {
+      const wasDragging = dragging, d = drop;
+      cleanup();
+      if (!wasDragging) return;
+      lastDragEndAt = Date.now();
+      if (!commit || !d) return;
+      if (payload.kind === "tree") {
+        if (d.type === "dir" || d.type === "root") moveTreeEntry(payload.entry, d.dir);
+      } else if (d.type === "dir" || d.type === "root") {
+        dropEverythingOnFolder(payload.item, d.dir);
+      } else if (d.type === "editor") {
+        insertEverythingRef(payload.item, cur() ? dirOf(cur().rel) : "")
+          .catch(err => toast("拖入失败：" + err));
+      }
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKey = (ke) => { if (ke.key === "Escape") finish(false); };
+    document.addEventListener("pointermove", onMove, true);
+    document.addEventListener("pointerup", onUp, true);
+    document.addEventListener("pointercancel", onCancel, true);
+    document.addEventListener("keydown", onKey, true);
   });
 }
 
@@ -836,7 +901,6 @@ async function gitSync() {
 }
 
 /* ---------- 全电脑搜索（Everything） ---------- */
-let draggingEverything = null; // {name,path,dir,is_dir,size,modified_ms}
 const EVERYTHING_DOWNLOAD = "https://www.voidtools.com/downloads/";
 function fmtSize(n) {
   if (!n) return "0 B";
@@ -925,7 +989,6 @@ function everythingRow(item) {
   const b = item.is_dir ? { label: "DIR", color: "#b45309" } : badgeFor(item.name);
   const d = document.createElement("div");
   d.className = "evhit";
-  d.draggable = true;
   d.title = "拖到左侧文件夹树任意文件夹，或拖到编辑区插入引用";
   const date = item.modified_ms ? new Date(item.modified_ms).toLocaleString() : "";
   d.innerHTML =
@@ -934,15 +997,7 @@ function everythingRow(item) {
     `<div class="evmeta">${item.is_dir ? "文件夹" : fmtSize(item.size)}${date ? " · " + date : ""}</div>` +
     `<div class="evbtns"><button data-act="open">打开</button><button data-act="reveal">所在文件夹</button>` +
     (item.is_dir ? "" : `<button data-act="import">导入当前笔记</button>`) + `</div>`;
-  d.addEventListener("dragstart", (e) => {
-    draggingEverything = item;
-    e.dataTransfer.effectAllowed = "copy";
-    try {
-      e.dataTransfer.setData("application/x-islenote-everything", JSON.stringify(item));
-      e.dataTransfer.setData("text/plain", item.path);
-    } catch (err) {}
-  });
-  d.addEventListener("dragend", () => { draggingEverything = null; clearDropTargets(); });
+  bindPointerDrag(d, { kind: "everything", item, label: item.name });
   d.querySelectorAll("button").forEach(btn => btn.onclick = async (e) => {
     e.stopPropagation();
     const act = btn.dataset.act;
@@ -952,7 +1007,7 @@ function everythingRow(item) {
       else if (act === "import") await importEverythingToNote(item);
     } catch (err) { toast("操作失败：" + err); }
   });
-  d.ondblclick = async () => { try { await T.opener.openPath(item.path); } catch (err) { toast("" + err); } };
+  d.ondblclick = async () => { if (justDragged()) return; try { await T.opener.openPath(item.path); } catch (err) { toast("" + err); } };
   return d;
 }
 const isAttachmentName = (name) => !/\.(md|markdown|txt)$/i.test(name);
@@ -1003,14 +1058,6 @@ async function dropEverythingOnFolder(item, folderRel) {
 function clearDropTargets() {
   $$(".trow.dropTarget").forEach(x => x.classList.remove("dropTarget"));
   $("#editorArea").classList.remove("dropTarget");
-}
-function draggedEverythingItem(e) {
-  if (draggingEverything) return draggingEverything;
-  try {
-    const raw = e.dataTransfer.getData("application/x-islenote-everything");
-    if (raw) return JSON.parse(raw);
-  } catch (err) {}
-  return null;
 }
 
 /* ---------- views / settings ---------- */
@@ -1154,8 +1201,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.3.3。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.3") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.3.4。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.3.4") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1280,64 +1327,13 @@ function bindEvents() {
       insertAssetFile(named, true);
     }
   });
-  document.addEventListener("dragover", (e) => {
+  // 外部文件（资源管理器）拖入编辑区：tauri.conf 已关 dragDropEnabled，
+  // WebView2 的 HTML5 drop 才能拿到文件；内部拖拽走指针事件，不经这里。
+  document.addEventListener("dragover", (e) => { e.preventDefault(); });
+  document.addEventListener("drop", (e) => {
     e.preventDefault();
-    if (draggingEverything && e.target.closest && e.target.closest("#editorArea")) {
-      $("#editorArea").classList.add("dropTarget");
-    }
-  });
-  document.addEventListener("dragleave", (e) => {
-    if (e.target === document.documentElement) clearDropTargets();
-  });
-  document.addEventListener("drop", async (e) => {
-    e.preventDefault();
-    const item = draggedEverythingItem(e);
-    const onTree = e.target.closest && e.target.closest("#tree");
-    clearDropTargets();
-    if (item) {
-      draggingEverything = null;
-      if (onTree) return; // 文件夹行自己的 drop 已处理；落在树空白处进根目录
-      try { await insertEverythingRef(item, cur() ? dirOf(cur().rel) : ""); }
-      catch (err) { toast("拖入失败：" + err); }
-      return;
-    }
     const file = e.dataTransfer.files && e.dataTransfer.files[0];
     if (file && cur()) insertAssetFile(file, file.type.startsWith("image/"));
-  });
-  // 拖拽全电脑搜索结果时，悬停「笔记」活动按钮自动切回文件夹树，方便拖进任意文件夹
-  let hoverSwitchTimer = null;
-  const filesAct = document.querySelector('.act[data-view="files"]');
-  if (filesAct) {
-    filesAct.addEventListener("dragover", (e) => {
-      if (!draggingEverything) return;
-      e.preventDefault();
-      if (!hoverSwitchTimer) {
-        hoverSwitchTimer = setTimeout(() => { hoverSwitchTimer = null; switchView("files"); }, 350);
-      }
-    });
-    filesAct.addEventListener("dragleave", () => { clearTimeout(hoverSwitchTimer); hoverSwitchTimer = null; });
-  }
-  // 文件夹树空白处放下 = 进知识库根目录（附件进 assets）
-  $("#tree").addEventListener("dragover", (e) => {
-    if (draggingTree && !e.target.closest(".trow") && canDropTree(draggingTree, "")) {
-      e.preventDefault(); e.dataTransfer.dropEffect = "move";
-      $("#tree").classList.add("dropRoot");
-    }
-  });
-  $("#tree").addEventListener("dragleave", (e) => { if (e.target.id === "tree") $("#tree").classList.remove("dropRoot"); });
-  $("#tree").addEventListener("drop", (e) => {
-    $("#tree").classList.remove("dropRoot");
-    if (draggingTree && !e.target.closest(".trow")) {
-      e.preventDefault(); e.stopPropagation();
-      const entry = draggingTree; draggingTree = null; clearDropTargets();
-      moveTreeEntry(entry, "");
-      return;
-    }
-    const item = draggedEverythingItem(e);
-    if (!item || e.target.closest(".trow")) return;
-    e.preventDefault(); e.stopPropagation();
-    draggingEverything = null; clearDropTargets();
-    dropEverythingOnFolder(item, "");
   });
   $("#everythingInput").addEventListener("input", () => {
     clearTimeout(window._evT); window._evT = setTimeout(doEverythingSearch, 250);
@@ -1410,6 +1406,14 @@ function bindEvents() {
       saveSettings(); applyTheme(); loadTree(); toast("设置 JSON 已应用");
     } catch (e) { toast("JSON 格式不对：" + e.message); }
   };
+  // 液态玻璃高光跟随指针（--mx/--my 驱动径向高光位置）
+  document.addEventListener("pointermove", (e) => {
+    const g = e.target.closest && e.target.closest("#dialogCard,#palette,#ctxMenu,#toast,.setupCard,#modeBtns,#titleCenter,.tab.on");
+    if (!g) return;
+    const r = g.getBoundingClientRect();
+    g.style.setProperty("--mx", ((e.clientX - r.left) / r.width * 100) + "%");
+    g.style.setProperty("--my", ((e.clientY - r.top) / r.height * 100) + "%");
+  }, { passive: true });
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
     if (settings.theme === "system") applyTheme();
   });
@@ -1420,7 +1424,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.3.3 启动");
+  log("知屿 IsleNote v0.3.4 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
