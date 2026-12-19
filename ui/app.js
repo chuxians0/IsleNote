@@ -576,7 +576,7 @@ function refreshEditorMeta() {
   const v = $("#editor").value;
   const lines = v.split("\n").length;
   $("#lineNums").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
-  drawMinimap();
+  scheduleDrawMinimap();
   syncScroll();
 }
 function syncScroll() {
@@ -768,44 +768,56 @@ function updateMinimapVisibility() {
   $("#minimap").classList.toggle("hidden", !minimapVisible());
   if (minimapVisible()) requestAnimationFrame(() => { drawMinimap(); updateMinimapViewport(); });
 }
+let minimapDrawTimer = null;
+function scheduleDrawMinimap() {
+  clearTimeout(minimapDrawTimer);
+  minimapDrawTimer = setTimeout(drawMinimap, 120);
+}
 function drawMinimap() {
   const wrap = $("#minimap"), canvas = $("#minimapCanvas");
   if (!canvas || wrap.classList.contains("hidden")) return;
   const w = wrap.clientWidth, h = wrap.clientHeight;
   if (w < 10 || h < 10) return;
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  // 2 倍超采样：极小字号下字形轮廓更清楚，CSS 尺寸不变
+  const scale = dpr * 2;
+  canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
   const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const lines = $("#editor").value.split("\n");
   const total = Math.max(lines.length, 1);
   const slot = h / total;
-  const barH = Math.max(1, Math.min(3, slot * 0.72));
+  // 真实文字缩略（VS Code / JetBrains 式）：逐行 fillText 画真实字符，
+  // 字号随行高缩放，短文档上限约 4px，长文档下限约 2px；
+  // 行高小于字号时纵向压扁字形，避免相邻行笔画重叠成一团。
+  const fontSize = Math.min(4, Math.max(2, slot * 1.15));
+  const squash = Math.min(1, slot / fontSize);
+  const fontStack = '"JetBrains Mono","MiSans","PingFang SC","Microsoft YaHei",sans-serif';
   const dark = document.documentElement.dataset.theme !== "light";
-  const cText = dark ? "rgba(190,200,210,.62)" : "rgba(70,80,90,.55)";
-  const cCode = dark ? "rgba(130,140,150,.32)" : "rgba(120,130,140,.35)";
+  const cText = dark ? "rgba(205,215,225,.80)" : "rgba(50,60,70,.78)";
+  const cCode = dark ? "rgba(150,162,175,.55)" : "rgba(105,115,128,.60)";
   const cH1 = dark ? "#2dd4bf" : "#0f766e";
   const cH2 = dark ? "#e8a04c" : "#b45309";
+  // 长行只画前段（小地图宽度内截断，不换行）；按字号估算可画字符数，避免逐字测量
+  const maxChars = Math.max(24, Math.min(120, Math.floor((w - 8) / (fontSize * 0.5))));
+  ctx.textBaseline = "alphabetic";
   let inFence = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const indent = Math.min(24, line.length - line.trimStart().length);
-    const x = 7 + indent * 0.7;
-    let dispW = 0;
-    for (const ch of trimmed) dispW += ch.codePointAt(0) > 0x2e7f ? 1.75 : 0.9;
-    const bw = Math.max(3, Math.min(w - x - 5, dispW));
+    if (!line.trim()) continue;
     const hm = !inFence && line.match(/^(#{1,6})\s/);
-    if (hm) {
-      ctx.fillStyle = hm[1].length === 1 ? cH1 : cH2;
-      ctx.fillRect(4, i * slot, Math.min(w - 8, bw + 10), Math.max(2, barH + 0.6));
-    } else {
-      ctx.fillStyle = inFence ? cCode : cText;
-      ctx.fillRect(x, i * slot, bw, barH);
-    }
+    const font = (hm ? "700 " : "") + fontSize + "px " + fontStack;
+    const color = hm ? (hm[1].length === 1 ? cH1 : cH2) : (inFence ? cCode : cText);
+    ctx.save();
+    ctx.translate(0, i * slot);
+    if (squash < 1) ctx.scale(1, squash);
+    // save/restore 会还原 font/fillStyle，每行都要重设，不能跨行缓存
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.fillText(line.length > maxChars ? line.slice(0, maxChars) : line, 5, fontSize * 0.88);
+    ctx.restore();
   }
 }
 function minimapGeom() {
@@ -1678,8 +1690,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.4.0。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.4.0") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.4.1。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.4.1") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1916,7 +1928,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.4.0 启动");
+  log("知屿 IsleNote v0.4.1 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();
