@@ -1690,8 +1690,8 @@ async function checkForUpdate() {
   status.textContent = "正在检查更新…";
   try {
     const update = await T.updater.check();
-    if (!update) { status.textContent = "已是最新版本 v0.4.1。"; toast("已是最新版本"); return; }
-    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.4.1") + "）" +
+    if (!update) { status.textContent = "已是最新版本 v0.4.2。"; toast("已是最新版本"); return; }
+    status.textContent = "发现新版本 v" + update.version + "（当前 v" + (update.currentVersion || "0.4.2") + "）" +
       (update.body ? "。更新说明：" + update.body.split("\n").slice(0, 6).join(" ") : "");
     const ok = await askConfirm("发现新版本 v" + update.version,
       "下载并自动安装更新？安装完成后程序会自动重启，知识库不受影响。", { confirmText: "下载并安装" });
@@ -1928,7 +1928,7 @@ function bindEvents() {
   bindEvents();
   syncSettingsUI();
   applyTheme();
-  log("知屿 IsleNote v0.4.1 启动");
+  log("知屿 IsleNote v0.4.2 启动");
   if (!settings.vault || !settings.firstRunDone) {
     // first launch: setup vault location, then bird animation, then main UI
     await firstRunSetup();

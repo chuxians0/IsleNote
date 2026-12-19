@@ -636,3 +636,13 @@ body.zen .splitter{display:none}
 html[data-theme="light"] #minimapViewport{background:rgba(15,118,110,.10);border-color:rgba(15,118,110,.5)}
 #minimap:hover #minimapViewport,#minimap.dragging #minimapViewport{background:rgba(20,184,166,.22)}
 #minimapTip{position:absolute;right:92px;z-index:6;background:var(--side);color:var(--bright);border:1px solid var(--border2);border-radius:5px;padding:2px 8px;font-size:11.5px;font-family:var(--mono);pointer-events:none;white-space:nowrap;box-shadow:var(--shadow)}
+
+/* ---------- v0.4.2 头部自适应换行：面板拖窄时按钮整组落到下一行，不遮挡 ---------- */
+.sidehead{flex-wrap:wrap;row-gap:4px;column-gap:8px;white-space:normal}
+.sideactions{display:inline-flex;flex-wrap:wrap;gap:2px;flex:none;max-width:100%}
+.sideactions button{white-space:nowrap;flex:none;padding:2px 5px}
+#vaultPath{overflow-wrap:anywhere}
+#breadcrumb{flex-wrap:wrap;row-gap:6px}
+#crumbPath{min-width:0;overflow-wrap:anywhere}
+#modeBtns{flex-wrap:wrap;flex:none;max-width:100%}
+#modeBtns button{white-space:nowrap;flex:none}
